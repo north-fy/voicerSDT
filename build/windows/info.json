@@ -1,0 +1,15 @@
+{
+	"fixed": {
+		"file_version": "0.1.0"
+	},
+	"info": {
+		"0409": {
+			"ProductVersion": "0.1.0",
+			"CompanyName": "north",
+			"FileDescription": "AI interview assistant for macOS",
+			"LegalCopyright": "(c) 2026, north",
+			"ProductName": "Voicer",
+			"Comments": "Voicer - AI interview assistant"
+		}
+	}
+}

@@ -1,0 +1,587 @@
+# Voicer — план разработки
+
+> Личный AI-ассистент для технических собеседований: слышит системный звук, показывает транскрипт и подсказывает ответ по горячей клавише.
+>
+> **Статус:** MVP-0, шаг 1 из 6 выполнен: каркас Wails v3, оверлей, трей, глобальные хоткеи, content protection.
+> **Дата:** 2026-11-14
+> **Первый релиз:** macOS-first MVP-0. Кроссплатформенность (Windows) — следующий этап, архитектура готовится заранее.
+
+---
+
+## 1. Цель
+
+Сделать самописный аналог sobes.tech Copilot без подписки и чужого бэкенда:
+
+- приложение живёт в трее и не мешает в Dock;
+- оверлей виден поверх звонка, но не попадает в шаринг экрана и скриншоты;
+- системный звук собеседника превращается в live-транскрипт;
+- по глобальному хоткею LLM стримит готовый к произнесению ответ с учётом темы, навыков и пользовательского промпта;
+- ключи и настройки хранятся локально; аудио в MVP-0 нигде не сохраняется.
+
+**Позиционирование и ответственность.** Инструмент личный, для подготовки и подстраховки. Запись разговора и использование ассистента на собеседовании могут нарушать правила компании и местное законодательство; ответственность за использование — на владельце.
+
+---
+
+## 2. Ключевые решения
+
+| Область | Решение | Причина |
+|---|---|---|
+| Платформа MVP-0 | macOS 14+ (текущая машина: macOS 26.7.2) | Быстрый старт; Windows — следующим этапом |
+| Desktop-фреймворк | **Wails v3.0.0** + React + TypeScript + Vite | Стабилен с 26.10.2026; из коробки content protection, глобальные хоткеи, трей, мультиокна |
+| Go | 1.27.3 (требование Wails v3 — 1.26+) | Уже установлен |
+| Захват системного звука (macOS) | Отдельный Swift-хелпер на ScreenCaptureKit → PCM в stdout | SCK из Go через cgo с блоками нестабилен; хелпер изолирован и тестируется отдельно |
+| Формат аудио | 16 kHz, mono, signed 16-bit LE | Единый контракт для STT и будущего Windows-бэкенда |
+| STT | Deepgram streaming (`nova-3`, multilingual) | Низкая задержка, endpointing, хороший ru/en |
+| LLM | OpenAI-совместимый API (OpenAI / OpenRouter / DeepSeek), Anthropic, Gemini | Один UI — любые модели; ключ пользователя |
+| Секреты | `go-keyring` → macOS Keychain (позже Windows Credential Manager) | Не хранить ключи в JSON |
+| Настройки | JSON в `os.UserConfigDir()` | Просто; SQLite появится вместе с историей |
+| Хоткеи / трей | `app.GlobalShortcut`, встроенный трей Wails v3 | Carbon на macOS, `RegisterHotKey` на Windows — без своего cgo |
+| Невидимость | `ContentProtectionEnabled` | `NSWindowSharingNone` на macOS, `WDA_EXCLUDEFROMCAPTURE` на Windows |
+| История сессий | Нет в MVP-0 (в памяти) | Сначала проверить core-сценарий |
+| Сборка | `.app` universal, ad-hoc/self-signed | Нотаризация — позже |
+
+Проверено на момент планирования:
+
+- Wails v3.0.0 — stable (релиз 26.10.2026), требует Go 1.26+;
+- `ContentProtectionEnabled` поддерживается на macOS и Windows (Win10 2004+);
+- `app.GlobalShortcut` реализован через Carbon (macOS) и `RegisterHotKey` (Windows), Accessibility не требуется;
+- `HiddenOnTaskbar`, `NativeWindow()`, `ExStyle`, несколько окон и трей — есть в v3.
+
+---
+
+## 3. Scope MVP-0
+
+### Входит
+
+1. Оверлей: свёрнутая «пилюля» и развёрнутая панель (транскрипт, ответ, кнопки).
+2. Старт/стоп прослушивания, индикатор уровня, обработка ошибок.
+3. Live-транскрипт ru/en с код-свитчингом; буфер последних 10–12 финальных реплик.
+4. Глобальный хоткей «Ответить» → стриминг ответа LLM.
+5. Окно контекста: тема, skills, custom prompt, язык ответа, стиль, провайдер/модель.
+6. Пресеты контекста («Go Senior», «Frontend React», «HR-скрининг») как JSON-заготовки.
+7. Ключи в Keychain, настройки в JSON, онбординг с разрешением Screen Recording.
+8. Трей: Show/Hide, Start/Stop, Settings, Quit. Приложение без иконки в Dock (`LSUIElement`).
+9. Сборка `.app` (universal), подпись, короткий README.
+
+### Не входит в MVP-0
+
+- скриншоты и vision-запросы;
+- SQLite-история сессий;
+- импорт резюме (PDF/DOCX) и вакансии;
+- RAG по заметкам;
+- мок-интервью и пост-анализ;
+- TTS (озвучка ответа);
+- System Design доска;
+- трекер вакансий;
+- автообновление и нотаризация;
+- Windows/Linux (только архитектурные швы).
+
+---
+
+## 4. Пользовательские сценарии
+
+### Первый запуск
+
+1. Приложение появляется в трее, оверлей скрыт.
+2. Онбординг: объяснение, зачем нужно Screen Recording, кнопка в System Settings.
+3. Ввод ключа Deepgram и ключа LLM-провайдера (хранятся в Keychain).
+4. Выбор/создание контекста: тема, skills, промпт.
+5. Проверка: короткий тест захвата звука и тестовый ответ.
+
+### Собеседование
+
+1. Хоткей `Cmd+Shift+L` — старт прослушивания.
+2. Транскрипт появляется в оверлее с задержкой ~1 с.
+3. Хоткей `Cmd+Shift+A` — ответ на последний вопрос; ответ стримится.
+4. Повторный хоткей или кнопка Cancel — отмена генерации.
+5. `Cmd+Shift+H` — скрыть/показать оверлей.
+6. Стоп прослушивания; аудио никуда не пишется.
+
+### Настройка контекста
+
+1. Открыть Settings из трея или оверлея.
+2. Заполнить тему, добавить skills чипами, написать custom prompt.
+3. Выбрать стиль ответа и язык.
+4. Сохранить как пресет; переключаться между пресетами одним кликом.
+
+---
+
+## 5. Архитектура
+
+```
+Zoom / Meet / Teams (системный звук собеседника)
+        │
+        ▼
+ScreenCaptureKit helper (Swift, отдельный процесс)
+  capturesAudio, excludesCurrentProcessAudio,
+  16 kHz mono s16le → stdout
+        │
+        ▼
+internal/audio.Source (Go)
+  чтение PCM, level meter, реконнект
+        │
+        ▼
+internal/stt.Stream (Deepgram WebSocket)
+  partial / final utterance
+        │
+        ├──► events: transcript:*  ──► overlay (React)
+        │
+   хоткей Cmd+Shift+A
+        │
+        ▼
+internal/prompt.Build
+  тема + skills + custom prompt + стиль + последние реплики
+        │
+        ▼
+internal/llm.Provider (streaming)
+  OpenAI-compatible | Anthropic | Gemini
+        │
+        ▼
+events: answer:delta / answer:done ──► overlay
+```
+
+### Поток данных и состояния
+
+```
+idle ──Start──► listening ──Ask──► answering ──done/cancel──► listening
+  ▲                  │                                        │
+  └──────Stop────────┴────────────────────────────────────────┘
+```
+
+- `listening` — идёт захват и транскрипция; доступен Ask.
+- `answering` — идёт стриминг; новый Ask отменяет предыдущий запрос.
+- Ошибки STT/LLM не роняют сессию: событие `error` + автопереподключение STT.
+
+---
+
+## 6. Модули
+
+| Модуль | Ответственность |
+|---|---|
+| `internal/audio` | Интерфейс `Source`, PCM-контракт, буфер, уровень сигнала, lifecycle хелпера |
+| `internal/stt` | Интерфейс `Stream`, Deepgram WS, реконнект, таймауты |
+| `internal/llm` | Интерфейс `Provider`, адаптеры провайдеров, SSE-стриминг, отмена |
+| `internal/prompt` | Сборка system/user-промпта, бюджеты токенов, защита от галлюцинаций |
+| `internal/config` | JSON-схема настроек, пресеты, миграции, keyring |
+| `internal/services` | Wails-сервисы: Session, Settings; события в UI |
+| `native/audiocap` | Swift-хелпер SCK |
+| `frontend` | Оверлей, настройки, общие компоненты; никакой платформенной логики |
+
+---
+
+## 7. Швы под будущую кроссплатформенность
+
+| Правило | Как соблюдаем |
+|---|---|
+| Ядро не знает про macOS | cgo/AppKit только в `*_darwin.go`; Swift — отдельный процесс |
+| Звук — единый контракт | 16 kHz, mono, s16le для любого бэкенда |
+| Окно — через Wails API | `ContentProtectionEnabled`, `AlwaysOnTop`, `HiddenOnTaskbar`, `GlobalShortcut`, трей |
+| Хоткеи в конфиге | `"CmdOrCtrl+Shift+A"` — Wails сам мапит Cmd/Ctrl |
+| Пути только через ОС | `os.UserConfigDir()`, `os.UserCacheDir()` |
+| Секреты через ОС | `go-keyring`: Keychain сейчас, Credential Manager потом |
+| UI не знает платформу | только сервисы и события |
+| Сборка раздельно | Taskfile/скрипты на darwin и windows; CI-матрица с заготовкой под windows |
+
+Интерфейс, который прячет различия:
+
+```go
+// internal/audio/source.go
+type Source interface {
+    Start(ctx context.Context, onPCM func(pcm []byte, level float64)) error
+    Stop()
+    Devices() ([]Device, error)
+}
+```
+
+Будущая реализация Windows: WASAPI loopback через `moutend/go-wca` (pure Go, без MinGW). Файл `source_windows.go` добавляется без изменений в STT/LLM/UI.
+
+### План Windows-порта (P1)
+
+- `source_windows.go`: WASAPI loopback, конвертация f32 → mono s16.
+- `ContentProtectionEnabled` уже работает (`WDA_EXCLUDEFROMCAPTURE`).
+- `HiddenOnTaskbar: true`, `Windows.ExStyle` при необходимости.
+- `GlobalShortcut` уже работает через `RegisterHotKey`.
+- Сборка: amd64, WebView2 runtime, позже NSIS/MSIX.
+- Проверка на реальной Windows 11 или VM.
+
+---
+
+## 8. Планируемая структура
+
+```
+voicer/
+├── main.go                      # application.New, окна, трей, GlobalShortcut
+├── internal/
+│   ├── services/
+│   │   ├── session.go           # start/stop, Ask, state machine
+│   │   ├── settings.go          # контекст, пресеты, ключи
+│   │   └── events.go            # transcript / answer:delta / state / error
+│   ├── audio/
+│   │   ├── source.go            # интерфейс + PCM-контракт
+│   │   └── source_darwin.go     # SCK-хелпер
+│   ├── stt/
+│   │   ├── stream.go
+│   │   └── deepgram.go
+│   ├── llm/
+│   │   ├── provider.go
+│   │   ├── openai.go            # OpenAI / OpenRouter / DeepSeek
+│   │   ├── anthropic.go
+│   │   └── gemini.go
+│   ├── prompt/
+│   │   └── builder.go
+│   └── config/
+│       ├── config.go
+│       └── keyring.go
+├── native/audiocap/
+│   ├── main.swift
+│   └── build.sh                 # universal: arm64 + x86_64, lipo
+├── frontend/
+│   └── src/
+│       ├── overlay/
+│       ├── settings/
+│       └── shared/
+├── build/                       # Info.plist (LSUIElement), иконки, подпись
+├── PLAN.md
+└── README.md
+```
+
+Примечание: структура реализована по мере прохождения шагов 0–2.
+
+---
+
+## 9. Технические детали
+
+### 9.1 Оверлей
+
+Окно Wails v3:
+
+```go
+application.WebviewWindowOptions{
+    Name:                     "overlay",
+    Title:                    "Voicer",
+    Width:                    420,
+    Height:                   560,
+    Frameless:                true,
+    AlwaysOnTop:              true,
+    ContentProtectionEnabled: true,
+    BackgroundColour:         application.RGBA{A: 0},
+    // ... прозрачность и скругления
+}
+```
+
+Дополнительно:
+
+- `LSUIElement = true` в `build/darwin/Info.plist` и `ActivationPolicyAccessory` — нет иконки в Dock;
+- `Mac.WindowClass = MacWindowClassPanel`, `Mac.PanelPreferences.NonActivating = true` — окно не забирает фокус у звонка;
+- `Mac.CollectionBehavior = CanJoinAllSpaces | FullScreenAuxiliary | Stationary | IgnoresCycle` — поверх fullscreen и на всех Spaces;
+- перетаскивание окна за header через `--wails-draggable: drag`;
+- `ContentProtectionEnabled: true` — окно исключено из захвата.
+
+### 9.2 Захват звука (macOS)
+
+Swift-хелпер:
+
+- `SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)`;
+- `SCStreamConfiguration`: `capturesAudio = true`, `excludesCurrentProcessAudio = true`, `sampleRate = 16000`, `channelCount = 1`;
+- видео минимальное: 2×2, 1 fps;
+- фильтр: основной дисплей, исключить своё приложение;
+- `addStreamOutput(.audio)` → float32 → s16le → stdout;
+- stderr — JSON-строки (`ready`, `format`, `error`, `stopped`); код выхода ≠ 0 → понятная ошибка в UI;
+- штатная остановка — EOF на stdin, SIGTERM/SIGINT — резервный путь;
+- Go находит хелпер рядом с исполняемым файлом (`Contents/MacOS/audiocap`), в dev — в `bin/audiocap`;
+- PCM-контракт: 16 kHz, mono, s16le, чанки по 100 мс; Go считает RMS-уровень по шкале −60 dBFS.
+
+Требует разрешения **Screen & System Audio Recording** (Screen Recording). При отказе — онбординг с deep link в System Settings. Из-за ad-hoc подписи TCC может запрашивать доступ заново после пересборки бинарника.
+
+### 9.3 STT
+
+Deepgram WebSocket:
+
+- `encoding=linear16`, `sample_rate=16000`, `channels=1`;
+- `model=nova-3`, `language=multi`, `interim_results=true`, `smart_format=true`;
+- `endpointing=300`, `utterance_end_ms=1000`;
+- partial обновляет текущую реплику, final добавляет в буфер;
+- буфер: последние 10–12 финальных реплик + текущий interim;
+- реконнект с backoff, лимит ошибок.
+
+### 9.4 LLM
+
+Единый интерфейс:
+
+```go
+type Provider interface {
+    Stream(ctx context.Context, req Request) (<-chan Delta, error)
+    Models(ctx context.Context) ([]Model, error)
+}
+```
+
+- OpenAI-совместимый адаптер: настраиваемый `base_url`, ключ, модель; SSE.
+- Anthropic: `/v1/messages`, system отдельно.
+- Gemini: официальный Go SDK.
+- Отмена через `context.CancelFunc`; таймаут на первый токен.
+- Ответ по умолчанию: короткий, структурированный, от первого лица, готовый произнести.
+
+### 9.5 Промпт
+
+System-шаблон (черновик):
+
+```
+Ты — ассистент кандидата на техническом собеседовании.
+Отвечай от первого лица, кратко и структурированно, готовыми к произнесению фразами.
+Не выдумывай опыт, которого нет в профиле. Если данных не хватает — предложи
+честную формулировку, а не вымышленный факт.
+
+Тема: {topic}
+Навыки: {skills}
+Инструкции: {customPrompt}
+Язык ответа: {language}
+Формат: {style}
+
+Ниже — последние реплики собеседования. Ответь на последний вопрос собеседника.
+```
+
+User-сообщение: хвост транскрипта (10–12 реплик) + явная пометка последнего вопроса.
+
+Ограничения: ~2–3k токенов контекста, `max_tokens` 400–600, температура 0.3–0.5.
+
+### 9.6 Настройки
+
+Черновик JSON:
+
+```json
+{
+  "version": 1,
+  "context": {
+    "topic": "Go backend, senior",
+    "skills": ["Go", "PostgreSQL", "Kubernetes", "gRPC"],
+    "customPrompt": "Отвечай как практикующий инженер, без воды.",
+    "language": "ru",
+    "style": "short"
+  },
+  "presets": [],
+  "stt": {
+    "provider": "deepgram",
+    "model": "nova-3",
+    "language": "multi"
+  },
+  "llm": {
+    "provider": "openrouter",
+    "baseUrl": "https://openrouter.ai/api/v1",
+    "model": "anthropic/claude-sonnet"
+  },
+  "hotkeys": {
+    "listen": "CmdOrCtrl+Shift+L",
+    "answer": "CmdOrCtrl+Shift+A",
+    "toggleOverlay": "CmdOrCtrl+Shift+H"
+  }
+}
+```
+
+Ключи в JSON **не хранятся**. Идентификаторы: `voicer/deepgram`, `voicer/llm/<provider>` в keyring.
+
+### 9.7 События Go → UI
+
+| Событие | Payload |
+|---|---|
+| `state` | `idle` / `listening` / `answering` |
+| `transcript:partial` | `{text}` |
+| `transcript:final` | `{text, ts}` |
+| `answer:delta` | `{text}` |
+| `answer:done` | `{text, usage}` |
+| `audio:level` | `0..1` |
+| `error` | `{code, message}` |
+
+---
+
+## 10. Этапы и оценки
+
+| Шаг | Содержание | Результат | Дни |
+|---|---|---|---|
+| 0 ✅ | `wails3 init`, репозиторий, CI-заготовка | Готово: Wails v3.0.0, React/TS, git, сборка и `.app` | 0.5 |
+| 1 ✅ | Оверлей, трей, хоткеи, content protection, скрытие из Dock, fullscreen-поведение | Готово: окно 380×560, layer 3, sharing state 0, `UIElement` | 1 |
+| 2 ✅ | Swift-хелпер, `audio.Source`, уровень, онбординг разрешения | Готово: PCM 16 kHz mono идёт в Go, level meter, баннер разрешения | 1.5 |
+| 3 | Deepgram, транскрипт, буфер реплик, реконнект | Live-транскрипт в оверлее | 1 |
+| 4 | LLM-адаптеры, стриминг, prompt builder, отмена | Ответ по хоткею | 1 |
+| 5 | Окно контекста, пресеты, Keychain, персистентность | Настройка под разные собеседования | 1 |
+| 6 | Сборка universal, подпись, README, проверка на звонке | Готовый `.app` | 0.5–1 |
+| **Итого** | | | **~5–6 дней** |
+
+Порядок неслучаен: шаги 1–2 проверяют главные риски (невидимость и звук) до написания остального.
+
+Фактически шаги 0–2 выполнены 2026-11-14. Проверено:
+
+- `wails3 build` и `wails3 package` проходят, `.app` подписан ad-hoc;
+- процесс зарегистрирован как `UIElement` — иконки в Dock нет;
+- окно 380×560, `kCGWindowLayer = 3` (floating), `kCGWindowSharingState = 0`;
+- глобальные хоткеи зарегистрированы без ошибок (Carbon, без Accessibility);
+- collection behavior и NSPanel заданы штатными опциями Wails, cgo не понадобился;
+- Swift-хелпер отдаёт PCM 16 kHz mono s16le (32000 байт/сек), пик сигнала совпадает с тестовым тоном;
+- в приложении звук доходит до Go (`audio flowing` в логе), level meter получает `audio:level`;
+- хелпер завершается по EOF stdin вместе с приложением, осиротевших процессов нет;
+- ошибки разрешения приходят в UI структурированным событием `error` с кнопками онбординга.
+
+---
+
+## 11. Критерии приёмки MVP-0
+
+- [ ] Приложение стартует в трее, без иконки в Dock.
+- [ ] Хоткеи работают, когда активно Zoom / Google Meet / Teams.
+- [ ] Оверлей поверх fullscreen-звонка.
+- [ ] Оверлей не виден в шаринге экрана и на скриншоте.
+- [ ] Речь собеседника появляется в транскрипте ≤1.5 с.
+- [ ] Хоткей «Ответить»: первый токен ≤1.5 с, ответ стримится, отменяется.
+- [ ] Ответ учитывает тему, skills, custom prompt и последние реплики.
+- [ ] Переключение языка ответа ru/en.
+- [ ] Настройки и ключи переживают перезапуск.
+- [ ] При отсутствии ключа, разрешения или сети — понятная ошибка, а не тихий отказ.
+- [ ] `.app` запускается на чистой macOS 14+ (тест на macOS 26.7.2).
+
+### Ручная матрица проверки
+
+| Сценарий | Ожидание |
+|---|---|
+| Zoom, шаринг экрана | оверлей отсутствует в шаринге |
+| Google Meet в Chrome | оверлей отсутствует |
+| Google Meet в Safari | проверить отдельно, возможны отличия |
+| Teams | оверлей отсутствует |
+| Fullscreen-звонок | оверлей поверх |
+| Штатный скриншот `Cmd+Shift+3` | оверлея нет |
+| Переключение аудиовыхода | звук продолжает захватываться или понятная ошибка |
+| Нет разрешения Screen Recording | онбординг и deep link |
+| Нет сети / неверный ключ | ошибка + повтор |
+
+---
+
+## 12. Упаковка и подпись
+
+- `wails3 build` → `.app`; universal (arm64 + x86_64).
+- Swift-хелпер собирается под обе архитектуры и кладётся в `Contents/MacOS/` (или `Resources/`), подписывается **до** подписи приложения.
+- Для стабильного TCC рекомендуется самоподписанный сертификат: при ad-hoc пересборке macOS может снова запрашивать Screen Recording.
+- Нотаризация и DMG — после MVP-0.
+- README: требования, установка, выдача разрешений, где взять ключи.
+
+---
+
+## 13. Риски
+
+| Риск | Вероятность | Митигация |
+|---|---|---|
+| Wails v3 свежий, возможны баги | средняя | Пин версии; не обновляться вслепую; держать v2-план как fallback |
+| Оверлей виден при некоторых методах захвата | средняя | Content protection + ручная матрица; фолбэк — скрывать окно на время шаринга |
+| macOS 26 ужесточает TCC (периодические напоминания) | средняя | Стабильная подпись; позже перейти на Core Audio taps (macOS 14.4+), чтобы не просить Screen Recording только ради звука |
+| Хелпер не получает разрешение | средняя | Хелпер внутри bundle, подпись тем же сертификатом, онбординг |
+| Задержка STT/LLM выше ожиданий | средняя | Deepgram endpointing, таймауты, быстрый fallback на другую модель/провайдера |
+| Конфликт глобальных хоткеев | низкая | Проверять ошибку регистрации, давать переназначение |
+| Стоимость STT/LLM | низкая | Короткие ответы, лимиты, отображение расхода токенов позже |
+| Юридические ограничения | — | Личное использование, аудио не сохраняется, ответственность пользователя |
+
+---
+
+## 14. Что нужно от владельца
+
+- ключ **Deepgram** для STT;
+- ключ хотя бы одного LLM-провайдера (удобнее всего OpenRouter — один ключ на GPT/Claude/Gemini);
+- разрешение **Screen Recording** для приложения;
+- желательно самоподписанный сертификат в Keychain для стабильного TCC;
+- проверка на реальном звонке (Zoom/Meet) — без этого нельзя подтвердить невидимость.
+
+Пока ключей нет, разработка идёт на мок-STT/мок-LLM: пайплайн и UI тестируются полностью, реальные адаптеры подключаются в конце.
+
+---
+
+## 15. Roadmap после MVP-0
+
+| Приоритет | Этап | Содержание |
+|---|---|---|
+| P1 | Windows-порт | `source_windows.go` (WASAPI loopback, pure Go), сборка, тесты на Win11 |
+| P1 | Скриншоты + vision | Весь экран / область, сжатие, vision-модели, исключение оверлея |
+| P2 | История и контекст | SQLite, сессии, импорт резюме PDF/DOCX, вакансия, шаблоны ответов |
+| P2 | Улучшение STT | Core Audio taps на macOS, локальный Whisper как альтернатива |
+| P3 | Мок-интервью | AI-интервьюер, голосовой ввод, фидбек, разбор |
+| P3 | TTS | Озвучка ответа в наушники |
+| P3 | RAG и заметки | Поиск по личным материалам |
+| P3 | Трекер вакансий | Канбан, конверсия, автоотклики |
+
+---
+
+## 16. Открытые вопросы
+
+1. Точное имя бренда и bundle ID (`dev.north.voicer` как placeholder).
+2. Нужен ли mic-capture (свои ответы) для более полного транскрипта — в MVP-0 нет.
+3. Формат ответа по умолчанию: «коротко, тезисами» или «как рассказал бы вслух».
+4. Нужен ли автозапуск при логине (LaunchAgent) в MVP-0 или позже.
+5. Когда добавлять Windows: сразу после MVP-0 или после скриншотов.
+
+---
+
+## 17. Журнал решений
+
+| Дата | Решение |
+|---|---|
+| 2026-11-14 | Взят Wails v3.0.0 вместо v2: content protection, глобальные хоткеи, трей и мультиокна из коробки |
+| 2026-11-14 | macOS-first MVP-0; Windows отложен, но архитектура с `audio.Source` и platform-файлами готова к порту |
+| 2026-11-14 | MVP-0 = транскрипция + ответ по хоткею + контекст (тема/skills/prompt); без скриншотов и истории |
+| 2026-11-14 | STT — Deepgram streaming; LLM — OpenAI-совместимый + Anthropic + Gemini |
+| 2026-11-14 | Аудио в MVP-0 не сохраняется на диск |
+
+---
+
+## 18. Журнал прогресса
+
+### 2026-11-14 — шаги 0–1
+
+Сделано:
+
+- установлены `wails3 v3.0.0` и Node.js 26.13.1 (через Homebrew);
+- создан проект `voicer` (React + TypeScript + Vite), Go-модуль `github.com/north/voicer`;
+- реализован оверлей: прозрачный frameless NSPanel, 380×560, floating level, все Spaces + fullscreen auxiliary, non-activating;
+- включён `ContentProtectionEnabled`; внешняя проверка `kCGWindowSharingState = 0`;
+- приложение скрыто из Dock (`UIElement` + `ActivationPolicyAccessory`), добавлен tray с меню и монохромной template-иконкой;
+- зарегистрированы хоткеи `⌘⇧A`, `⌘⇧L`, `⌘⇧H`;
+- собран React-интерфейс: пилюля, панель, транскрипт-заглушка, стриминг ответа-заглушки, экран контекста;
+- `wails3 build` и `wails3 package` проходят; `.app` подписан ad-hoc.
+
+Замечания:
+
+- `wails3 task common:update:build-assets` перезаписывает `Info.plist`: после запуска нужно
+  вернуть `LSUIElement = true` и `LSMinimumSystemVersion = 14.0.0`;
+- эмуляция хоткеев через `osascript` недоступна без Accessibility, поэтому проверка
+  ограничена отсутствием ошибок регистрации;
+- скриншот UI автоматически снять нельзя: у терминала нет разрешения Screen Recording,
+  а сам оверлей исключён из захвата.
+
+Следующий шаг: Swift-хелпер ScreenCaptureKit и `internal/audio.Source` (шаг 2).
+
+### 2026-11-14 — шаг 2
+
+Сделано:
+
+- `native/audiocap/main.swift`: ScreenCaptureKit-хелпер, `capturesAudio`, `excludesCurrentProcessAudio`,
+  видео 2×2 @1 fps, аудио 16 kHz mono, конвертация float32/int16/int32 → s16le с дизайном под моно;
+- протокол хелпера: PCM в stdout, JSON-события в stderr, флаг `--list`, `--probe`,
+  `--request-permission`, `--seconds` для отладки; остановка по EOF stdin;
+- `native/audiocap/build.sh`: universal-сборка arm64 + x86_64, ad-hoc подпись;
+- `internal/audio`: контракт `Source`, PCM-константы, RMS-уровень по шкале −60 dBFS,
+  реализация `source_darwin.go` с lifecycle хелпера, чтением чанков 100 мс и структурированными ошибками;
+- `internal/services`: `StartListening`/`StopListening`, события `audio:level` и `error`,
+  сглаживание уровня, `LastError()` для UI, проверка и запрос разрешения, deep link в настройки;
+- Taskfile собирает хелпер и кладёт его в `.app/Contents/MacOS/audiocap`;
+- UI: реальный level meter, баннер ошибки с онбордингом разрешения, карточка статуса
+  Screen Recording в настройках, обновлённые состояния кнопки «Слушать»;
+- интеграционный тест `internal/audio` поднимает настоящий хелпер и проверяет поток, уровень и устройства.
+
+Проверено:
+
+- поток 32000 байт/сек, пик сигнала совпадает с тестовым тоном;
+- `VOICER_AUTOSTART_LISTEN=1` + `wails3 package`: в логе `audio flowing (16000 Hz, 1 channel, s16le)`;
+- при завершении приложения хелпер останавливается по EOF, осиротевших процессов нет;
+- `go test ./internal/audio`, `go vet ./...`, `tsc` и `wails3 package` проходят.
+
+Замечания:
+
+- TCC привязывает разрешение к подписи: после пересборки ad-hoc бинарника macOS может
+  запросить Screen Recording заново;
+- SCK отдаёт системный микс (звук собеседника и всё остальное), микрофон не захватывается;
+- уровень считается в Go, а не в Swift, чтобы хелпер оставался тонким.
+
+Следующий шаг: Deepgram streaming и live-транскрипт (шаг 3).

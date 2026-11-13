@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=Voicer
+Comment=AI interview assistant for macOS
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/voicer %u
+Terminal=false
+Type=Application
+Icon=voicer
+Categories=Utility;
+StartupWMClass=voicer
+
+ 

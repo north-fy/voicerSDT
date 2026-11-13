@@ -1,0 +1,39 @@
+# macOS
+.DS_Store
+
+# Go
+*.exe
+*.test
+*.out
+bin/
+dist/
+coverage.*
+vendor/
+
+# Wails
+build/bin/
+frontend/node_modules/
+frontend/dist/
+frontend/wailsjs/
+.task
+build/linux/appimage/build
+build/windows/nsis/MicrosoftEdgeWebview2Setup.exe
+build/ios/xcode/overlay.json
+build/ios/xcode/gen/
+build/android/overlay.json
+build/android/gen/
+
+# Secrets
+.env
+.env.*
+*.key
+*.pem
+secrets/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# Logs
+*.log

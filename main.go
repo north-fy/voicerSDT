@@ -1,0 +1,163 @@
+package main
+
+import (
+	"embed"
+	"log"
+	"os"
+	"time"
+
+	"github.com/north/voicer/internal/services"
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
+)
+
+//go:embed all:frontend/dist
+var assets embed.FS
+
+//go:embed build/trayicon.png
+var trayIcon []byte
+
+func init() {
+	// Register custom events so the binding generator produces typed helpers.
+	application.RegisterEvent[string]("state")
+	application.RegisterEvent[string]("answer:start")
+	application.RegisterEvent[string]("answer:delta")
+	application.RegisterEvent[string]("answer:done")
+	application.RegisterEvent[string]("ui:view")
+	application.RegisterEvent[float64]("audio:level")
+	application.RegisterEvent[services.ErrorPayload]("error")
+}
+
+func main() {
+	appService := services.NewAppService()
+
+	app := application.New(application.Options{
+		Name:        "Voicer",
+		Description: "AI interview assistant",
+		Services: []application.Service{
+			application.NewService(appService),
+		},
+		Assets: application.AssetOptions{
+			Handler: application.AssetFileServerFS(assets),
+		},
+		Mac: application.MacOptions{
+			// No Dock icon: Voicer lives in the menu bar.
+			ActivationPolicy: application.ActivationPolicyAccessory,
+			// Hiding the overlay must not quit the app.
+			ApplicationShouldTerminateAfterLastWindowClosed: false,
+		},
+		OnShutdown: appService.Shutdown,
+	})
+
+	overlay := app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Name:                     "overlay",
+		Title:                    "Voicer",
+		Width:                    380,
+		Height:                   560,
+		MinWidth:                 380,
+		MaxWidth:                 380,
+		MinHeight:                64,
+		Frameless:                true,
+		AlwaysOnTop:              true,
+		DisableResize:            true,
+		BackgroundType:           application.BackgroundTypeTransparent,
+		BackgroundColour:         application.NewRGBA(0, 0, 0, 0),
+		ContentProtectionEnabled: true,
+		Mac: application.MacWindow{
+			// An NSPanel is the least intrusive overlay: it can float above
+			// fullscreen calls without becoming the active application.
+			WindowClass: application.MacWindowClassPanel,
+			WindowLevel: application.MacWindowLevelFloating,
+			CollectionBehavior: application.MacWindowCollectionBehaviorCanJoinAllSpaces |
+				application.MacWindowCollectionBehaviorFullScreenAuxiliary |
+				application.MacWindowCollectionBehaviorStationary |
+				application.MacWindowCollectionBehaviorIgnoresCycle,
+			PanelPreferences: application.MacPanelPreferences{
+				FloatingPanel:          true,
+				NonActivating:          true,
+				BecomesKeyOnlyIfNeeded: true,
+			},
+			InvisibleTitleBarHeight: 44,
+			DisableShadow:           true,
+		},
+		URL: "/",
+	})
+
+	positionOverlay := func() {
+		screen := app.Screen.GetPrimary()
+		if screen == nil {
+			return
+		}
+		const margin = 24
+		x := screen.WorkArea.X + screen.WorkArea.Width - 380 - margin
+		y := screen.WorkArea.Y + margin
+		overlay.SetPosition(x, y)
+	}
+	positionOverlay()
+	// The screen list may be populated slightly after startup.
+	go func() {
+		time.Sleep(500 * time.Millisecond)
+		positionOverlay()
+	}()
+
+	toggleOverlay := func() {
+		if overlay.IsVisible() {
+			overlay.Hide()
+			return
+		}
+		overlay.Show()
+	}
+
+	showSettings := func() {
+		app.Event.Emit("ui:view", "settings")
+		overlay.Show()
+	}
+
+	// Menu bar tray.
+	tray := app.SystemTray.New()
+	// A template icon lets macOS tint the glyph for light and dark menu bars.
+	tray.SetTemplateIcon(trayIcon)
+	tray.SetTooltip("Voicer")
+	trayMenu := app.Menu.New()
+	trayMenu.Add("Показать / скрыть").OnClick(func(*application.Context) {
+		toggleOverlay()
+	})
+	trayMenu.Add("Настройки").OnClick(func(*application.Context) {
+		showSettings()
+	})
+	trayMenu.AddSeparator()
+	trayMenu.Add("Выход").OnClick(func(*application.Context) {
+		appService.Shutdown()
+		app.Quit()
+	})
+	tray.SetMenu(trayMenu)
+	tray.OnClick(toggleOverlay)
+
+	// Global shortcuts. Wails handles Carbon on macOS and RegisterHotKey on
+	// Windows, so these keep working when the app is not focused.
+	registerShortcut := func(accelerator string, callback func()) {
+		if err := app.GlobalShortcut.Register(accelerator, callback); err != nil {
+			log.Printf("voicer: cannot register shortcut %s: %v", accelerator, err)
+		}
+	}
+	registerShortcut("CmdOrCtrl+Shift+H", toggleOverlay)
+	registerShortcut("CmdOrCtrl+Shift+L", func() {
+		appService.ToggleListening()
+	})
+	registerShortcut("CmdOrCtrl+Shift+A", func() {
+		overlay.Show()
+		appService.Ask("")
+	})
+
+	// Development helper: start capture as soon as the UI is ready, without a
+	// hotkey, so audio can be verified from a terminal.
+	overlay.OnWindowEvent(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
+		if os.Getenv("VOICER_AUTOSTART_LISTEN") == "1" {
+			go appService.StartListening()
+		}
+	})
+
+	if err := app.Run(); err != nil {
+		log.Fatal(err)
+	}
+}
