@@ -295,14 +295,27 @@ Swift-хелпер:
 
 ### 9.3 STT
 
-Deepgram WebSocket:
+Реализация: `internal/stt` (`Transcriber` + `Deepgram`), Deepgram WebSocket.
 
+Подключение:
+
+- `wss://api.deepgram.com/v1/listen`, заголовок `Authorization: Token <key>`;
 - `encoding=linear16`, `sample_rate=16000`, `channels=1`;
 - `model=nova-3`, `language=multi`, `interim_results=true`, `smart_format=true`;
 - `endpointing=300`, `utterance_end_ms=1000`;
-- partial обновляет текущую реплику, final добавляет в буфер;
-- буфер: последние 10–12 финальных реплик + текущий interim;
-- реконнект с backoff, лимит ошибок.
+- KeepAlive раз в 8 секунд.
+
+Поведение:
+
+- partial обновляет текущую реплику в UI (`transcript:partial`), final добавляет в буфер (`transcript:final`);
+- буфер в сервисе: последние 50 финальных реплик + текущий interim;
+- запись PCM не блокирует захват: очередь на 32 чанка (~3.2 с), при переполнении старые чанки отбрасываются;
+- при обрыве — реконнект с экспоненциальным backoff (0.5 → 8 с); аудио, накопленное во время обрыва, сбрасывается;
+- `UtteranceEnd` и прочие служебные сообщения игнорируются, не ломая разбор `Results`;
+- ошибка авторизации при переподключении не ретраится: статус `unavailable`;
+- `VOICER_DEEPGRAM_URL` переопределяет endpoint (self-hosted Deepgram и локальные тесты);
+- без ключа сервис не запускает STT и присылает `stt_key_missing`, но захват звука продолжает работать;
+- коды ошибок: `stt_key_missing`, `stt_auth_failed`, `stt_connect_failed`, `stt_stream_failed`.
 
 ### 9.4 LLM
 
@@ -386,6 +399,7 @@ User-сообщение: хвост транскрипта (10–12 реплик
 | `state` | `idle` / `listening` / `answering` |
 | `transcript:partial` | `{text}` |
 | `transcript:final` | `{text, ts}` |
+| `stt:status` | `{state, message}` |
 | `answer:delta` | `{text}` |
 | `answer:done` | `{text, usage}` |
 | `audio:level` | `0..1` |
@@ -400,7 +414,7 @@ User-сообщение: хвост транскрипта (10–12 реплик
 | 0 ✅ | `wails3 init`, репозиторий, CI-заготовка | Готово: Wails v3.0.0, React/TS, git, сборка и `.app` | 0.5 |
 | 1 ✅ | Оверлей, трей, хоткеи, content protection, скрытие из Dock, fullscreen-поведение | Готово: окно 380×560, layer 3, sharing state 0, `UIElement` | 1 |
 | 2 ✅ | Swift-хелпер, `audio.Source`, уровень, онбординг разрешения | Готово: PCM 16 kHz mono идёт в Go, level meter, баннер разрешения | 1.5 |
-| 3 | Deepgram, транскрипт, буфер реплик, реконнект | Live-транскрипт в оверлее | 1 |
+| 3 ✅ | Deepgram, транскрипт, буфер реплик, реконнект | Готово: live-транскрипт в оверлее, partial/final, реконнект, онбординг ключа | 1 |
 | 4 | LLM-адаптеры, стриминг, prompt builder, отмена | Ответ по хоткею | 1 |
 | 5 | Окно контекста, пресеты, Keychain, персистентность | Настройка под разные собеседования | 1 |
 | 6 | Сборка universal, подпись, README, проверка на звонке | Готовый `.app` | 0.5–1 |
@@ -408,7 +422,7 @@ User-сообщение: хвост транскрипта (10–12 реплик
 
 Порядок неслучаен: шаги 1–2 проверяют главные риски (невидимость и звук) до написания остального.
 
-Фактически шаги 0–2 выполнены 2026-11-14. Проверено:
+Фактически шаги 0–3 выполнены 2026-11-14. Проверено:
 
 - `wails3 build` и `wails3 package` проходят, `.app` подписан ad-hoc;
 - процесс зарегистрирован как `UIElement` — иконки в Dock нет;
@@ -418,7 +432,12 @@ User-сообщение: хвост транскрипта (10–12 реплик
 - Swift-хелпер отдаёт PCM 16 kHz mono s16le (32000 байт/сек), пик сигнала совпадает с тестовым тоном;
 - в приложении звук доходит до Go (`audio flowing` в логе), level meter получает `audio:level`;
 - хелпер завершается по EOF stdin вместе с приложением, осиротевших процессов нет;
-- ошибки разрешения приходят в UI структурированным событием `error` с кнопками онбординга.
+- ошибки разрешения приходят в UI структурированным событием `error` с кнопками онбординга;
+- Deepgram streaming: partial/final события проходят через сервис, финальные реплики копятся в буфере (50);
+- без ключа захват звука продолжает работать, UI получает `stt_key_missing`;
+- неверный ключ против реального Deepgram даёт `stt_auth_failed` (HTTP 401), аудио не останавливается;
+- локальный fake-Deepgram подтверждает весь путь WebSocket → partial/final → `transcript:final`;
+- реконнект с backoff покрыт тестом на локальном сервере.
 
 ---
 
@@ -585,3 +604,43 @@ User-сообщение: хвост транскрипта (10–12 реплик
 - уровень считается в Go, а не в Swift, чтобы хелпер оставался тонким.
 
 Следующий шаг: Deepgram streaming и live-транскрипт (шаг 3).
+
+### 2026-11-14 — шаг 3
+
+Сделано:
+
+- `internal/stt`: интерфейс `Transcriber`, события `Event`, статусы подключения и структурированные ошибки;
+- `internal/stt/deepgram.go`: WebSocket-клиент Deepgram (`nova-3`, `language=multi`, interim results, endpointing),
+  keepalive, неблокирующая очередь PCM с отбрасыванием старых чанков, реконнект с backoff,
+  разбор `Results`/`Error`/`Metadata`, опция `WithEndpoint` для self-hosted и тестов;
+- `internal/services`: транскрипция запускается вместе с захватом, финальные реплики копятся
+  в буфере (50), события `transcript:partial`, `transcript:final`, `stt:status`;
+  без ключа и при ошибке авторизации захват звука продолжает работать;
+- UI: live-транскрипт с отдельным стилем interim, бейдж состояния Deepgram в футере,
+  онбординг ключа в баннере ошибки и карточка Deepgram в настройках;
+- тесты: локальный `httptest` + Gorilla WebSocket проверяет partial/final, параметры запроса,
+  отсутствие ключа, HTTP 401 и реконнект; сервисные тесты покрывают буфер и жизненный цикл;
+- dev-переменные: `VOICER_DEEPGRAM_URL` для fake-сервера, `DEEPGRAM_API_KEY` для ключа.
+
+Проверено:
+
+- `go test ./internal/... -race` проходит;
+- без ключа: `transcription disabled`, при этом `audio flowing` и level meter работают;
+- реальный Deepgram с неверным ключом: `stt_auth_failed: HTTP 401`, захват не останавливается;
+- локальный fake-Deepgram: `stt connected` → partial/final → `voicer: transcript: расскажи про горутины`;
+- живой тест с настоящим ключом (`TestDeepgramLive`, речь из `say`): 5 partial + final
+  «Hello. This is a test of the Voicer transcription system.»;
+- E2E через упакованное приложение с настоящим ключом: системный звук (`afplay` речи) →
+  `stt connected` → три финальные реплики в логе, без ошибок парсинга;
+- `UtteranceEnd` (в `channel` массив индексов) больше не ломает разбор сообщений — покрыто тестом;
+- `tsc`, `wails3 package` и ad-hoc подпись проходят.
+
+Замечания:
+
+- ключ Deepgram проверен вручную и хранится локально в `.env.local` (gitignored);
+  `scripts/run.sh` подхватывает файл и запускает приложение, `wails3 dev` — через
+  `./scripts/run.sh dev`; Keychain заменит `.env.local` на шаге 5;
+- Deepgram тарифицируется по секундам аудио; при простое захват всё равно отправляет тишину,
+  пока включён режим «Слушать».
+
+Следующий шаг: LLM-провайдеры и ответ по хоткею с учётом контекста (шаг 4).

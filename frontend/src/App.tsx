@@ -1,7 +1,12 @@
 import {useEffect, useRef, useState} from 'react'
 import {Events, Window} from '@wailsio/runtime'
 import {AppService} from '../bindings/github.com/north/voicer/internal/services'
-import type {ErrorPayload} from '../bindings/github.com/north/voicer/internal/services'
+import type {
+  ErrorPayload,
+  FinalPayload,
+  PartialPayload,
+  STTStatusPayload,
+} from '../bindings/github.com/north/voicer/internal/services'
 import {
   AnswerDelta,
   AnswerDone,
@@ -9,6 +14,9 @@ import {
   AudioLevel,
   Error as ErrorEvent,
   State as StateEvent,
+  SttStatus,
+  TranscriptFinal,
+  TranscriptPartial,
   UiView,
 } from '../bindings/events'
 
@@ -20,6 +28,42 @@ type Turn = {
 }
 
 type PermissionState = 'unknown' | 'granted' | 'denied'
+
+const sttStateLabels: Record<string, string> = {
+  connecting: 'подключение…',
+  connected: 'live',
+  reconnecting: 'переподключение…',
+  stopped: 'выкл.',
+  unavailable: 'выкл.',
+  error: 'ошибка',
+}
+
+const isSTTError = (code: string) => code.startsWith('stt_')
+
+function errorText(payload: ErrorPayload): string {
+  switch (payload.code) {
+    case 'screen_recording_denied':
+      return 'Нет доступа к записи системного звука. Выдай Voicer разрешение Screen & System Audio Recording и перезапусти приложение.'
+    case 'stt_key_missing':
+      return 'Ключ Deepgram не задан. Захват звука работает, но речь не распознаётся.'
+    case 'stt_auth_failed':
+      return 'Deepgram отклонил ключ. Проверь DEEPGRAM_API_KEY и перезапусти приложение.'
+    default:
+      return payload.message
+  }
+}
+
+function errorHint(payload: ErrorPayload): string | null {
+  switch (payload.code) {
+    case 'screen_recording_denied':
+      return 'System Settings → Privacy & Security → Screen & System Audio Recording.'
+    case 'stt_key_missing':
+    case 'stt_auth_failed':
+      return 'export DEEPGRAM_API_KEY=… и запусти Voicer из терминала: приложение из Finder не видит переменные оболочки.'
+    default:
+      return null
+  }
+}
 
 const dragStyle = {'--wails-draggable': 'drag'} as React.CSSProperties
 
@@ -51,6 +95,10 @@ function App() {
   const [busy, setBusy] = useState(false)
   const [audioError, setAudioError] = useState<ErrorPayload | null>(null)
   const [permission, setPermission] = useState<PermissionState>('unknown')
+  const [interim, setInterim] = useState('')
+  const [sttState, setSttState] = useState('')
+  const [sttMessage, setSttMessage] = useState('')
+  const [deepgramKey, setDeepgramKey] = useState<boolean | null>(null)
 
   // Context fields are local-only for now; persistence lands in step 5.
   const [topic, setTopic] = useState('Go backend, senior')
@@ -65,14 +113,24 @@ function App() {
     })
   }
 
+  const refreshSTT = () => {
+    void AppService.DeepgramKeyPresent().then(setDeepgramKey)
+    void AppService.STTStatus().then((status) => {
+      setSttState(status.state ?? '')
+      setSttMessage(status.message ?? '')
+    })
+  }
+
   useEffect(() => {
     const offState = Events.On(StateEvent, (event) => {
       setSessionState(event.data)
       void AppService.CaptureActive().then(setCaptureActive)
       if (event.data === 'idle') {
         setLevel(0)
+        setInterim('')
       }
       if (event.data === 'listening') {
+        setInterim('')
         setAudioError(null)
         setPermission('granted')
       }
@@ -103,6 +161,23 @@ function App() {
     const offLevel = Events.On(AudioLevel, (event) => {
       setLevel(typeof event.data === 'number' ? event.data : 0)
     })
+    const offPartial = Events.On(TranscriptPartial, (event) => {
+      const payload = event.data as PartialPayload
+      setInterim(payload?.text ?? '')
+    })
+    const offFinal = Events.On(TranscriptFinal, (event) => {
+      const payload = event.data as FinalPayload
+      const text = (payload?.text ?? '').trim()
+      setInterim('')
+      if (text) {
+        setTurns((prev) => [...prev, {role: 'interviewer', text}])
+      }
+    })
+    const offSttStatus = Events.On(SttStatus, (event) => {
+      const payload = event.data as STTStatusPayload
+      setSttState(payload?.state ?? '')
+      setSttMessage(payload?.message ?? '')
+    })
     const offError = Events.On(ErrorEvent, (event) => {
       const payload = event.data as ErrorPayload
       setAudioError(payload)
@@ -116,6 +191,11 @@ function App() {
 
     void AppService.State().then(setSessionState)
     void AppService.CaptureActive().then(setCaptureActive)
+    void AppService.Transcript().then((items) => {
+      if (items && items.length > 0) {
+        setTurns(items.map((item) => ({role: 'interviewer' as const, text: item.text})))
+      }
+    })
     void AppService.LastError().then((lastError) => {
       if (lastError) {
         setAudioError(lastError)
@@ -126,6 +206,7 @@ function App() {
     })
     void AppService.SetExpanded(true)
     refreshPermission()
+    refreshSTT()
 
     return () => {
       offState()
@@ -134,6 +215,9 @@ function App() {
       offDone()
       offView()
       offLevel()
+      offPartial()
+      offFinal()
+      offSttStatus()
       offError()
     }
   }, [])
@@ -143,7 +227,7 @@ function App() {
     if (node) {
       node.scrollTop = node.scrollHeight
     }
-  }, [answer, turns])
+  }, [answer, turns, interim])
 
   useEffect(() => {
     if (!captureActive) {
@@ -180,9 +264,11 @@ function App() {
       setSessionState(state)
       setCaptureActive(await AppService.CaptureActive())
       if (state === 'listening') {
-        setAudioError(null)
+        // A missing STT key is reported right after capture starts; do not
+        // hide that banner here. Capture errors are cleared by the state event.
         setPermission('granted')
       }
+      refreshSTT()
     } catch (error) {
       setAudioError({
         code: 'audio_request_failed',
@@ -294,16 +380,14 @@ function App() {
         {audioError && (
           <div className="error-banner">
             <div className="error-body">
-              <strong>Захват звука не запустился</strong>
-              <p>
-                {audioError.code === 'screen_recording_denied'
-                  ? 'Нет доступа к записи системного звука. Выдай Voicer разрешение Screen & System Audio Recording и перезапусти приложение.'
-                  : audioError.message}
-              </p>
-              {audioError.code === 'screen_recording_denied' && (
-                <p className="error-hint">
-                  System Settings → Privacy &amp; Security → Screen &amp; System Audio Recording.
-                </p>
+              <strong>
+                {isSTTError(audioError.code)
+                  ? 'Транскрипция недоступна'
+                  : 'Захват звука не запустился'}
+              </strong>
+              <p>{errorText(audioError)}</p>
+              {errorHint(audioError) && (
+                <p className="error-hint">{errorHint(audioError)}</p>
               )}
             </div>
             <div className="error-actions">
@@ -312,9 +396,11 @@ function App() {
                   Настройки macOS
                 </button>
               )}
-              <button className="primary-btn" onClick={toggleListening} disabled={busy}>
-                {busy ? 'Запуск…' : 'Повторить'}
-              </button>
+              {sessionState !== 'listening' && (
+                <button className="primary-btn" onClick={toggleListening} disabled={busy}>
+                  {busy ? 'Запуск…' : 'Повторить'}
+                </button>
+              )}
               <button className="icon-btn" title="Закрыть" onClick={() => setAudioError(null)}>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
                      strokeLinecap="round" strokeLinejoin="round">
@@ -329,16 +415,25 @@ function App() {
         {view === 'assistant' ? (
           <>
             <main className="panel-body" ref={scrollRef}>
-              {turns.length === 0 && (
+              {turns.length === 0 && !interim && (
                 <div className="empty">
                   <p>
                     {captureActive
-                      ? 'Звук идёт: индикатор уровня реагирует на системный звук.'
+                      ? deepgramKey === false
+                        ? 'Звук захватывается, но без ключа Deepgram речь не распознаётся.'
+                        : sttState === 'reconnecting'
+                          ? 'Связь с Deepgram восстанавливается…'
+                          : 'Слушаю: транскрипт появится, как только собеседник заговорит.'
                       : 'Системный звук ещё не захватывается.'}
                   </p>
                   <p className="hint">
-                    Нажми «Слушать» — Voicer начнёт читать звук собеседника. Транскрипция
-                    появится на шаге 3.
+                    {deepgramKey === false
+                      ? 'Добавь DEEPGRAM_API_KEY в окружение и перезапусти приложение из терминала.'
+                      : captureActive
+                        ? sttMessage && sttState === 'error'
+                          ? sttMessage
+                          : 'Реплики собеседника появятся здесь по мере распознавания.'
+                        : 'Нажми «Слушать» — Voicer начнёт распознавать речь собеседника.'}
                   </p>
                   <p className="hint">
                     Хоткеи: <kbd>⌘⇧A</kbd> — ответ, <kbd>⌘⇧L</kbd> — слушать,{' '}
@@ -355,6 +450,16 @@ function App() {
                   <p>{turn.text}</p>
                 </div>
               ))}
+
+              {interim && (
+                <div className="turn is-interim">
+                  <span className="turn-role">Собеседник</span>
+                  <p>
+                    {interim}
+                    <span className="caret"/>
+                  </p>
+                </div>
+              )}
 
               {(answer || answering) && (
                 <div className="answer">
@@ -407,7 +512,18 @@ function App() {
                       ? 'Остановить'
                       : 'Слушать'}
                 </button>
-                <span className="shortcut-hint">⌘⇧A — ответ</span>
+                <span className="footer-meta">
+                  {captureActive && sttState && (
+                    <span
+                      className={`stt-badge is-${sttState}`}
+                      title={sttMessage || 'Deepgram streaming'}
+                    >
+                      <i/>
+                      Deepgram {sttStateLabels[sttState] ?? sttState}
+                    </span>
+                  )}
+                  <span className="shortcut-hint">⌘⇧A — ответ</span>
+                </span>
               </div>
             </footer>
           </>
@@ -458,6 +574,35 @@ function App() {
               </div>
               <p className="settings-note">
                 После выдачи доступа перезапусти Voicer: macOS применяет разрешение не сразу.
+              </p>
+            </section>
+            <section className="permission-card">
+              <div className="permission-head">
+                <span className={`status-dot ${deepgramKey ? 'is-live' : ''}`}/>
+                <span className="permission-title">Deepgram STT</span>
+                <span
+                  className={`permission-state ${
+                    deepgramKey ? 'is-granted' : deepgramKey === false ? 'is-denied' : ''
+                  }`}
+                >
+                  {deepgramKey === null
+                    ? 'проверка…'
+                    : deepgramKey
+                      ? 'ключ найден'
+                      : 'нет ключа'}
+                </span>
+              </div>
+              <div className="permission-actions">
+                <button className="ghost-btn" onClick={refreshSTT}>
+                  Проверить
+                </button>
+              </div>
+              <p className="settings-note">
+                {sttState && sttState !== 'stopped'
+                  ? `Статус: ${sttStateLabels[sttState] ?? sttState}${
+                      sttMessage ? ` — ${sttMessage}` : ''
+                    }`
+                  : 'Ключ читается из DEEPGRAM_API_KEY. Хранение в Keychain появится на шаге 5.'}
               </p>
             </section>
             <button className="primary-btn" onClick={() => setView('assistant')}>

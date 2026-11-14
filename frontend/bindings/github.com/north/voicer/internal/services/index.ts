@@ -7,5 +7,8 @@ export {
 };
 
 export type {
-    ErrorPayload
+    ErrorPayload,
+    FinalPayload,
+    PartialPayload,
+    STTStatusPayload
 } from "./models.js";

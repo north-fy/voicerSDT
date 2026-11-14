@@ -39,6 +39,21 @@ export const Error = "error";
 export const State = "state";
 
 /**
+ * Name of the custom event "stt:status".
+ */
+export const SttStatus = "stt:status";
+
+/**
+ * Name of the custom event "transcript:final".
+ */
+export const TranscriptFinal = "transcript:final";
+
+/**
+ * Name of the custom event "transcript:partial".
+ */
+export const TranscriptPartial = "transcript:partial";
+
+/**
  * Name of the custom event "ui:view".
  */
 export const UiView = "ui:view";

@@ -4,25 +4,51 @@ import (
 	"context"
 	"errors"
 	"log"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/north/voicer/internal/audio"
+	"github.com/north/voicer/internal/stt"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 // ErrorPayload is emitted to the UI when an operation fails in a way the user
-// can fix (permission, missing helper, capture start).
+// can fix (permission, missing helper, capture start, missing API key).
 type ErrorPayload struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
-	// Action names the UI affordance: "screen_recording" shows permission help.
+	// Action names the UI affordance: "screen_recording" shows permission help,
+	// "deepgram_key" explains how to provide the STT key.
 	Action string `json:"action,omitempty"`
 }
 
+// PartialPayload carries the in-flight interim transcript.
+type PartialPayload struct {
+	Text string `json:"text"`
+}
+
+// FinalPayload is one finished utterance.
+type FinalPayload struct {
+	Text string `json:"text"`
+	TS   int64  `json:"ts"`
+}
+
+// STTStatusPayload describes the transcription connection state.
+type STTStatusPayload struct {
+	State   string `json:"state"`
+	Message string `json:"message,omitempty"`
+}
+
+const (
+	// transcriptLimit caps the utterances kept in memory for answer building.
+	transcriptLimit = 50
+)
+
 // AppService is the bridge between the overlay UI and the Go backend.
-// Step 2 wires real system audio capture and exposes its level to the UI;
-// STT and LLM are added in the next steps.
+// It owns the capture session, the Deepgram stream and the transcript cache;
+// the LLM is added in the next step.
 type AppService struct {
 	mu sync.Mutex
 
@@ -34,6 +60,12 @@ type AppService struct {
 	lastLevelAt  time.Time
 	gotAudio     bool
 	lastError    *ErrorPayload
+
+	transcriber stt.Transcriber
+	transcript  []FinalPayload
+	interim     string
+	sttState    string
+	sttMessage  string
 
 	answering    bool
 	answerID     int
@@ -112,11 +144,17 @@ func (s *AppService) StartListening() string {
 	s.gotAudio = false
 	s.lastError = nil
 	s.lastLevelAt = time.Time{}
+	s.interim = ""
+	s.sttState = ""
+	s.sttMessage = ""
 	s.mu.Unlock()
 
 	log.Printf("voicer: listening started")
 	s.emitState()
 	s.emitLevel(0)
+	// Transcription runs alongside capture: a missing or failing key must not
+	// stop the audio meter from working.
+	s.startTranscription(ctx, id)
 	return "listening"
 }
 
@@ -127,9 +165,15 @@ func (s *AppService) StopListening() string {
 	wasListening := s.listening
 	cancel := s.cancelListen
 	source := s.source
+	transcriber := s.transcriber
+	hadInterim := s.interim != ""
+	s.transcriber = nil
 	s.cancelListen = nil
 	s.listening = false
 	s.level = 0
+	s.interim = ""
+	s.sttState = ""
+	s.sttMessage = ""
 	s.mu.Unlock()
 
 	if cancel != nil {
@@ -138,9 +182,16 @@ func (s *AppService) StopListening() string {
 	if source != nil && wasListening {
 		source.Stop()
 	}
+	if transcriber != nil {
+		transcriber.Close()
+	}
 	if wasListening {
 		log.Printf("voicer: listening stopped")
 		s.emitLevel(0)
+		if hadInterim {
+			emit("transcript:partial", PartialPayload{})
+		}
+		emit("stt:status", STTStatusPayload{State: stt.StatusStopped, Message: "транскрипция остановлена"})
 		s.emitState()
 	}
 	return s.State()
@@ -180,12 +231,177 @@ func (s *AppService) handlePCM(id int, pcm []byte, level float64) {
 	if emit {
 		s.lastLevelAt = now
 	}
+	transcriber := s.transcriber
 	s.mu.Unlock()
 
 	if emit {
 		s.emitLevel(smoothed)
 	}
-	_ = pcm // STT consumes this in step 3.
+	// Write never blocks: if the STT stream is reconnecting, stale audio is
+	// dropped instead of delaying capture.
+	if transcriber != nil {
+		transcriber.Write(pcm)
+	}
+}
+
+// startTranscription connects the Deepgram stream when a key is available.
+// It runs in the background so a slow network does not delay the overlay.
+func (s *AppService) startTranscription(ctx context.Context, id int) {
+	key := strings.TrimSpace(os.Getenv("DEEPGRAM_API_KEY"))
+	if key == "" {
+		payload := ErrorPayload{
+			Code:    stt.CodeKeyMissing,
+			Message: "DEEPGRAM_API_KEY не задан: транскрипция выключена, захват звука работает.",
+			Action:  "deepgram_key",
+		}
+		log.Printf("voicer: transcription disabled: %s", payload.Message)
+		s.setSTTStatus(stt.StatusUnavailable, payload.Message)
+		s.emitError(payload)
+		return
+	}
+
+	recorder := stt.NewDeepgram(key, stt.WithEndpoint(os.Getenv("VOICER_DEEPGRAM_URL")))
+	go func() {
+		err := recorder.Start(ctx,
+			func(ev stt.Event) { s.handleTranscriptEvent(id, ev) },
+			func(status stt.Status) { s.handleSTTStatus(id, status) },
+		)
+		if err != nil {
+			s.handleSTTStartError(id, err)
+			return
+		}
+
+		s.mu.Lock()
+		stale := s.listenID != id || !s.listening
+		if !stale {
+			s.transcriber = recorder
+		}
+		s.mu.Unlock()
+		if stale {
+			recorder.Close()
+		}
+	}()
+}
+
+// handleTranscriptEvent updates the transcript cache and notifies the UI.
+func (s *AppService) handleTranscriptEvent(id int, ev stt.Event) {
+	text := strings.TrimSpace(ev.Text)
+
+	s.mu.Lock()
+	if s.listenID != id || !s.listening {
+		s.mu.Unlock()
+		return
+	}
+
+	if !ev.Final {
+		if text == s.interim {
+			s.mu.Unlock()
+			return
+		}
+		s.interim = text
+		s.mu.Unlock()
+		emit("transcript:partial", PartialPayload{Text: text})
+		return
+	}
+
+	s.interim = ""
+	entry := FinalPayload{Text: text, TS: time.Now().UnixMilli()}
+	if text != "" {
+		s.transcript = append(s.transcript, entry)
+		if len(s.transcript) > transcriptLimit {
+			s.transcript = s.transcript[len(s.transcript)-transcriptLimit:]
+		}
+	}
+	s.mu.Unlock()
+
+	if text == "" {
+		// An empty final only closes the interim line.
+		emit("transcript:partial", PartialPayload{})
+		return
+	}
+	log.Printf("voicer: transcript: %s", text)
+	emit("transcript:final", entry)
+	emit("transcript:partial", PartialPayload{})
+}
+
+func (s *AppService) handleSTTStatus(id int, status stt.Status) {
+	s.mu.Lock()
+	if s.listenID != id || !s.listening {
+		s.mu.Unlock()
+		return
+	}
+	s.sttState = status.State
+	s.sttMessage = status.Message
+	s.mu.Unlock()
+	if status.State != stt.StatusReconnecting {
+		log.Printf("voicer: stt %s: %s", status.State, status.Message)
+	}
+	emit("stt:status", STTStatusPayload{State: status.State, Message: status.Message})
+}
+
+func (s *AppService) handleSTTStartError(id int, err error) {
+	s.mu.Lock()
+	active := s.listenID == id && s.listening
+	s.mu.Unlock()
+	if !active {
+		return
+	}
+
+	payload := ErrorPayload{Code: stt.CodeConnectFailed, Message: err.Error()}
+	var sttErr *stt.Error
+	if errors.As(err, &sttErr) {
+		payload.Code = sttErr.Code
+		payload.Message = sttErr.Message
+	}
+	if payload.Code == stt.CodeAuthFailed || payload.Code == stt.CodeKeyMissing {
+		payload.Action = "deepgram_key"
+	}
+	log.Printf("voicer: transcription failed: %s: %s", payload.Code, payload.Message)
+	s.setSTTStatus(stt.StatusUnavailable, payload.Message)
+
+	// Audio capture keeps running; only transcription is unavailable.
+	s.mu.Lock()
+	stored := payload
+	s.lastError = &stored
+	s.mu.Unlock()
+	emit("error", payload)
+}
+
+func (s *AppService) setSTTStatus(state, message string) {
+	s.mu.Lock()
+	s.sttState = state
+	s.sttMessage = message
+	s.mu.Unlock()
+	emit("stt:status", STTStatusPayload{State: state, Message: message})
+}
+
+// Transcript returns the finalized utterances seen so far.
+func (s *AppService) Transcript() []FinalPayload {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]FinalPayload, len(s.transcript))
+	copy(out, s.transcript)
+	return out
+}
+
+// Interim returns the current in-flight (non-final) transcript.
+func (s *AppService) Interim() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.interim
+}
+
+// STTStatus returns the current transcription state so the UI can bootstrap
+// without waiting for the next status event.
+func (s *AppService) STTStatus() STTStatusPayload {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return STTStatusPayload{State: s.sttState, Message: s.sttMessage}
+}
+
+// DeepgramKeyPresent reports whether DEEPGRAM_API_KEY is visible to the app.
+func (s *AppService) DeepgramKeyPresent() bool {
+	return strings.TrimSpace(os.Getenv("DEEPGRAM_API_KEY")) != ""
 }
 
 // ScreenRecordingGranted reports the current Screen Recording permission.
@@ -308,10 +524,16 @@ func (s *AppService) emitCaptureError(err error) {
 	if payload.Code == audio.CodePermissionDenied {
 		payload.Action = "screen_recording"
 	}
-	s.mu.Lock()
-	s.lastError = &payload
-	s.mu.Unlock()
 	log.Printf("voicer: capture failed: %s: %s", payload.Code, payload.Message)
+	s.emitError(payload)
+}
+
+// emitError stores the failure for late-mounting UIs and emits it.
+func (s *AppService) emitError(payload ErrorPayload) {
+	s.mu.Lock()
+	stored := payload
+	s.lastError = &stored
+	s.mu.Unlock()
 	emit("error", payload)
 }
 

@@ -2,7 +2,7 @@
 
 Личный AI-ассистент для технических собеседований: слушает системный звук, показывает live-транскрипт и подсказывает ответ по горячей клавише.
 
-> **Статус:** MVP-0, шаг 2 из 6 выполнен. Работают оверлей, трей, хоткеи, content protection и захват системного звука с индикатором уровня. Транскрипция и LLM — следующие шаги.
+> **Статус:** MVP-0, шаг 3 из 6 выполнен. Работают оверлей, трей, хоткеи, content protection, захват системного звука и live-транскрипт через Deepgram. LLM и сохранение настроек — следующие шаги.
 >
 > Платформа: macOS. Архитектура готова к будущему Windows-порту.
 >
@@ -18,13 +18,15 @@
 - Глобальные хоткеи без разрешения Accessibility.
 - Захват системного звука через отдельный Swift-хелпер на ScreenCaptureKit: 16 kHz, mono, s16le.
 - Индикатор уровня в пилюле и шапке реагирует на реальный звук собеседника.
+- Live-транскрипт Deepgram: interim-строка обновляется на лету, финальные реплики остаются в ленте.
+- Устойчивость STT: keepalive, реконнект с backoff, понятные статусы подключения.
 - Онбординг разрешения Screen Recording: статус в настройках, кнопки «Запросить доступ» и «Настройки macOS», понятная ошибка с повтором.
+- Онбординг ключа Deepgram: ошибка `stt_key_missing` не останавливает захват звука.
 - Заглушка пайплайна ответа: `answer:start` → `answer:delta` → `answer:done`.
 - Настройки контекста (тема, навыки, промпт) — пока локально в UI, без сохранения.
 
 ## Чего ещё нет
 
-- Транскрипции (Deepgram).
 - Реальных LLM-провайдеров.
 - Сохранения настроек и ключей (Keychain).
 - Скриншотов, истории, мок-интервью.
@@ -36,6 +38,7 @@
 - Wails v3 CLI: `go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0`.
 - Node.js + npm (установлен Node 26.13.1).
 - Xcode Command Line Tools: нужны `swiftc` для аудио-хелпера и подпись `.app`.
+- Ключ Deepgram для транскрипции.
 
 ## Сборка и запуск
 
@@ -45,8 +48,18 @@ export PATH="$HOME/go/bin:/opt/homebrew/bin:$PATH"
 npm install --prefix frontend
 wails3 build          # бинарник + bin/audiocap
 wails3 package        # .app: bin/voicer.app (хелпер копируется внутрь)
-open bin/voicer.app
+
+# ключ Deepgram хранится в .env.local (gitignored), скрипт подхватывает его
+./scripts/run.sh      # или: task run:env
 ```
+
+`.env.local` уже содержит `DEEPGRAM_API_KEY`; формат — обычные `KEY=value` строки.
+Скрипт `scripts/run.sh` читает файл и запускает упакованное приложение; `./scripts/run.sh dev`
+поднимает `wails3 dev` с тем же окружением. Запуск `.app` через Finder переменные не наследует,
+поэтому для STT используй скрипт (Keychain появится на шаге 5).
+
+Без ключа приложение всё равно запускается: звук захватывается и level meter работает,
+но транскрипта не будет — UI покажет ошибку с подсказкой.
 
 `wails3 build` и `wails3 package` сами собирают Swift-хелпер (`native/audiocap/build.sh`,
 universal arm64 + x86_64). Отдельная сборка нужна только для отладки:
@@ -61,7 +74,7 @@ AUDIOCAP_ARCHS=arm64 ./native/audiocap/build.sh   # быстрая сборка
 Dev-режим с hot reload:
 
 ```bash
-VOICER_AUTOSTART_LISTEN=1 wails3 dev   # сразу стартует захват звука
+VOICER_AUTOSTART_LISTEN=1 ./scripts/run.sh dev
 ```
 
 Выход — через меню в tray (иконка Voicer в menu bar) → «Выход». В dev-режиме можно
@@ -80,6 +93,24 @@ VOICER_AUTOSTART_LISTEN=1 wails3 dev   # сразу стартует захва�
 приложение, и macOS попросит разрешение снова. Это ожидаемо до перехода на стабильную
 подпись (шаг 6).
 
+## Ключ Deepgram
+
+Транскрипция идёт через Deepgram streaming (`nova-3`, `language=multi`). Ключ читается из
+переменной `DEEPGRAM_API_KEY`; локально она лежит в `.env.local` (файл в `.gitignore`,
+в репозиторий не попадает):
+
+```bash
+./scripts/run.sh       # читает .env.local и запускает bin/voicer.app
+task run:env           # то же через Taskfile
+```
+
+- Запуск `.app` через Finder не наследует переменные оболочки — используй скрипт.
+- `scripts/run.sh dev` запускает `wails3 dev` с ключом из `.env.local`.
+- Без ключа захват звука работает, level meter реагирует, но UI покажет «Транскрипция недоступна».
+- Неверный ключ даёт `stt_auth_failed` (HTTP 401); захват при этом не останавливается.
+- В dev можно переопределить endpoint: `VOICER_DEEPGRAM_URL=ws://127.0.0.1:8765/v1/listen`.
+- `.env.local` — временное решение: хранение ключа в Keychain появится на шаге 5.
+
 ## Хоткеи
 
 | Хоткей | Действие |
@@ -88,7 +119,7 @@ VOICER_AUTOSTART_LISTEN=1 wails3 dev   # сразу стартует захва�
 | `⌘⇧L` | Старт/стоп захвата системного звука |
 | `⌘⇧H` | Показать/скрыть оверлей |
 
-## Проверки шага 2
+## Проверки шагов 2–3
 
 - Хелпер отдаёт ровный поток PCM: 32000 байт/сек (16 kHz × mono × 2 байта).
 - `--probe`, `--list` и захват с тоном проверены вручную; пик сигнала совпадает с тоном.
@@ -101,6 +132,30 @@ VOICER_AUDIO_TEST=1 go test ./internal/audio -run TestSourceIntegration -v
 
 - End-to-end через приложение: `VOICER_AUTOSTART_LISTEN=1` → в логе
   `audio flowing (16000 Hz, 1 channel, s16le)`; при выходе хелпер завершается без осиротевших процессов.
+- STT-тесты не требуют сети: локальный `httptest` + Gorilla WebSocket проверяет
+  partial/final, параметры запроса, отсутствие ключа, 401 и реконнект.
+
+```bash
+go test ./internal/... -race
+```
+
+- Без ключа: в логе `transcription disabled`, звук продолжает течь.
+- С неверным ключом против реального Deepgram: `stt_auth_failed: HTTP 401`, захват не останавливается.
+- Полный путь STT проверен на локальном fake-Deepgram:
+  `DEEPGRAM_API_KEY=fake VOICER_DEEPGRAM_URL=ws://127.0.0.1:8765/v1/listen VOICER_AUTOSTART_LISTEN=1`.
+- Живой тест с настоящим ключом (речь синтезируется через `say`, WAV 16 kHz mono):
+  распознаётся фраза «Hello. This is a test of the Voicer transcription system.».
+
+```bash
+say -v Samantha -o speech.aiff "Hello, this is a test of the Voicer transcription system."
+afconvert -f WAVE -d LEI16@16000 -c 1 speech.aiff speech.wav
+
+VOICER_DEEPGRAM_LIVE=1 DEEPGRAM_API_KEY=... VOICER_STT_SAMPLE=./speech.wav \
+  go test ./internal/stt -run TestDeepgramLive -v
+```
+
+- E2E с настоящим ключом: `DEEPGRAM_API_KEY=... VOICER_AUTOSTART_LISTEN=1` + `afplay speech.wav`
+  → в логе `stt connected` и финальные реплики из системного звука.
 - `wails3 build` и `wails3 package` проходят, `.app` подписан ad-hoc, хелпер лежит в
   `bin/voicer.app/Contents/MacOS/audiocap`.
 
@@ -116,7 +171,9 @@ voicer/
 ├── internal/
 │   ├── audio/source.go          # PCM-контракт, level meter
 │   ├── audio/source_darwin.go   # lifecycle Swift-хелпера, разрешение
-│   └── services/app.go          # состояние сессии, события, заглушка стриминга
+│   ├── stt/stream.go            # интерфейс Transcriber, события, ошибки
+│   ├── stt/deepgram.go          # Deepgram WebSocket, реконнект, keepalive
+│   └── services/app.go          # сессия, события, буфер транскрипта, заглушка LLM
 ├── native/audiocap/
 │   ├── main.swift               # ScreenCaptureKit → s16le в stdout
 │   └── build.sh                 # universal arm64 + x86_64
@@ -137,5 +194,5 @@ voicer/
 
 ## Следующий шаг
 
-Шаг 3: Deepgram streaming (`nova-3`, `language=multi`, `interim_results`) и live-транскрипт
-в оверлее. Понадобится ключ Deepgram; он будет храниться в Keychain (шаг 5), пока — через env.
+Шаг 4: LLM-провайдеры (OpenAI-совместимый, Anthropic, Gemini) и ответ по `⌘⇧A`
+с учётом темы, навыков, промпта и последних реплик из буфера транскрипта.

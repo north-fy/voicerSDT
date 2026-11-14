@@ -3,8 +3,8 @@
 
 /**
  * AppService is the bridge between the overlay UI and the Go backend.
- * Step 2 wires real system audio capture and exposes its level to the UI;
- * STT and LLM are added in the next steps.
+ * It owns the capture session, the Deepgram stream and the transcript cache;
+ * the LLM is added in the next step.
  * @module
  */
 
@@ -40,6 +40,20 @@ export function CaptureActive(): $CancellablePromise<boolean> {
 }
 
 /**
+ * DeepgramKeyPresent reports whether DEEPGRAM_API_KEY is visible to the app.
+ */
+export function DeepgramKeyPresent(): $CancellablePromise<boolean> {
+    return $Call.ByID(2719525950);
+}
+
+/**
+ * Interim returns the current in-flight (non-final) transcript.
+ */
+export function Interim(): $CancellablePromise<string> {
+    return $Call.ByID(502676239);
+}
+
+/**
  * LastError returns the most recent capture error, or nil. The UI reads it on
  * mount so an error emitted before the webview was ready is not lost.
  */
@@ -59,6 +73,14 @@ export function OpenAudioSettings(): $CancellablePromise<void> {
  */
 export function RequestScreenRecordingPermission(): $CancellablePromise<boolean> {
     return $Call.ByID(4032225026);
+}
+
+/**
+ * STTStatus returns the current transcription state so the UI can bootstrap
+ * without waiting for the next status event.
+ */
+export function STTStatus(): $CancellablePromise<$models.STTStatusPayload> {
+    return $Call.ByID(3210573412);
 }
 
 /**
@@ -109,4 +131,11 @@ export function StopListening(): $CancellablePromise<string> {
  */
 export function ToggleListening(): $CancellablePromise<string> {
     return $Call.ByID(1603972978);
+}
+
+/**
+ * Transcript returns the finalized utterances seen so far.
+ */
+export function Transcript(): $CancellablePromise<$models.FinalPayload[] | null> {
+    return $Call.ByID(2929525459);
 }

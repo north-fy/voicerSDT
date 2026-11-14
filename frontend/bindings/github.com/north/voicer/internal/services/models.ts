@@ -3,14 +3,38 @@
 
 /**
  * ErrorPayload is emitted to the UI when an operation fails in a way the user
- * can fix (permission, missing helper, capture start).
+ * can fix (permission, missing helper, capture start, missing API key).
  */
 export interface ErrorPayload {
     "code": string;
     "message": string;
 
     /**
-     * Action names the UI affordance: "screen_recording" shows permission help.
+     * Action names the UI affordance: "screen_recording" shows permission help,
+     * "deepgram_key" explains how to provide the STT key.
      */
     "action"?: string;
+}
+
+/**
+ * FinalPayload is one finished utterance.
+ */
+export interface FinalPayload {
+    "text": string;
+    "ts": number;
+}
+
+/**
+ * PartialPayload carries the in-flight interim transcript.
+ */
+export interface PartialPayload {
+    "text": string;
+}
+
+/**
+ * STTStatusPayload describes the transcription connection state.
+ */
+export interface STTStatusPayload {
+    "state": string;
+    "message"?: string;
 }

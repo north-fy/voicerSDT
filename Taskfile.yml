@@ -34,6 +34,11 @@ tasks:
     cmds:
       - task: "{{.GOOS}}:run"
 
+  run:env:
+    summary: Runs the packaged app with secrets from .env.local
+    cmds:
+      - ./scripts/run.sh
+
   dev:
     summary: Runs the application in development mode
     cmds:

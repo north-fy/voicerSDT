@@ -308,6 +308,14 @@ kbd {
   color: #c8d0de;
 }
 
+.turn.is-interim p {
+  color: #8a94a8;
+}
+
+.turn.is-interim .caret {
+  margin-left: 3px;
+}
+
 .answer {
   margin-top: 2px;
   padding: 11px 13px;
@@ -433,6 +441,65 @@ kbd {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+}
+
+.footer-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.stt-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 10px;
+  color: #7d8799;
+  white-space: nowrap;
+}
+
+.stt-badge i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #626b7d;
+}
+
+.stt-badge.is-connected {
+  border-color: rgba(74, 222, 128, 0.28);
+  color: #8fd6a5;
+}
+
+.stt-badge.is-connected i {
+  background: var(--accent);
+  box-shadow: 0 0 5px rgba(74, 222, 128, 0.55);
+}
+
+.stt-badge.is-reconnecting,
+.stt-badge.is-connecting {
+  border-color: rgba(250, 204, 21, 0.25);
+  color: #d6c17a;
+}
+
+.stt-badge.is-reconnecting i,
+.stt-badge.is-connecting i {
+  background: #e7c45a;
+}
+
+.stt-badge.is-error,
+.stt-badge.is-unavailable {
+  border-color: rgba(248, 113, 113, 0.25);
+  color: #d99a9a;
+}
+
+.stt-badge.is-error i,
+.stt-badge.is-unavailable i {
+  background: var(--danger);
 }
 
 .listen-btn {
