@@ -218,6 +218,76 @@ func TestGeminiStreamsDeltas(t *testing.T) {
 	}
 }
 
+func TestGeminiDisablesThinkingForFlash(t *testing.T) {
+	var body geminiRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeSSE(w, "", `{"candidates":[{"content":{"parts":[{"text":"Ответ"}]},"finishReason":"STOP"}]}`)
+	}))
+	defer srv.Close()
+
+	provider := NewGemini("test-key", srv.URL, "gemini-3.5-flash")
+	deltas, err := provider.Stream(context.Background(), Request{Messages: []Message{{Role: "user", Content: "вопрос"}}})
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	if _, streamErr := collect(t, deltas); streamErr != nil {
+		t.Fatalf("stream error: %v", streamErr)
+	}
+	if body.GenerationConfig.ThinkingConfig == nil || body.GenerationConfig.ThinkingConfig.ThinkingBudget != 0 {
+		t.Fatalf("thinking config = %+v, want budget 0", body.GenerationConfig.ThinkingConfig)
+	}
+}
+
+func TestGeminiKeepsThinkingForPro(t *testing.T) {
+	var body geminiRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeSSE(w, "", `{"candidates":[{"content":{"parts":[{"text":"Ответ"}]},"finishReason":"STOP"}]}`)
+	}))
+	defer srv.Close()
+
+	provider := NewGemini("test-key", srv.URL, "gemini-2.5-pro")
+	deltas, err := provider.Stream(context.Background(), Request{Messages: []Message{{Role: "user", Content: "вопрос"}}})
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	if _, streamErr := collect(t, deltas); streamErr != nil {
+		t.Fatalf("stream error: %v", streamErr)
+	}
+	if body.GenerationConfig.ThinkingConfig != nil {
+		t.Fatalf("thinking config = %+v, want nil for pro", body.GenerationConfig.ThinkingConfig)
+	}
+}
+
+func TestGeminiSkipsThoughtParts(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeSSE(w, "", `{"candidates":[{"content":{"parts":[{"text":"внутренние рассуждения","thought":true},{"text":"Ответ"}]}}]}`)
+		writeSSE(w, "", `{"candidates":[{"content":{"parts":[{"text":" готов"}]},"finishReason":"STOP"}]}`)
+	}))
+	defer srv.Close()
+
+	provider := NewGemini("test-key", srv.URL, "gemini-3.5-flash")
+	deltas, err := provider.Stream(context.Background(), Request{Messages: []Message{{Role: "user", Content: "вопрос"}}})
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	text, streamErr := collect(t, deltas)
+	if streamErr != nil {
+		t.Fatalf("stream error: %v", streamErr)
+	}
+	if text != "Ответ готов" {
+		t.Fatalf("text = %q, want %q", text, "Ответ готов")
+	}
+}
+
 func TestProviderMissingKey(t *testing.T) {
 	cases := []Provider{
 		NewOpenAI("", "http://127.0.0.1:1", "m"),

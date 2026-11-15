@@ -33,7 +33,12 @@ func (g *Gemini) Name() string  { return "gemini" }
 func (g *Gemini) Model() string { return g.model }
 
 type geminiPart struct {
-	Text string `json:"text,omitempty"`
+	Text    string `json:"text,omitempty"`
+	Thought bool   `json:"thought,omitempty"`
+}
+
+type geminiThinkingConfig struct {
+	ThinkingBudget int `json:"thinkingBudget"`
 }
 
 type geminiContent struct {
@@ -45,8 +50,9 @@ type geminiRequest struct {
 	SystemInstruction *geminiContent  `json:"system_instruction,omitempty"`
 	Contents          []geminiContent `json:"contents"`
 	GenerationConfig  struct {
-		MaxOutputTokens int     `json:"maxOutputTokens,omitempty"`
-		Temperature     float64 `json:"temperature,omitempty"`
+		MaxOutputTokens int                   `json:"maxOutputTokens,omitempty"`
+		Temperature     float64               `json:"temperature,omitempty"`
+		ThinkingConfig  *geminiThinkingConfig `json:"thinkingConfig,omitempty"`
 	} `json:"generationConfig"`
 }
 
@@ -84,6 +90,12 @@ func (g *Gemini) Stream(ctx context.Context, req Request) (<-chan Delta, error) 
 	}
 	payload.GenerationConfig.MaxOutputTokens = req.MaxTokens
 	payload.GenerationConfig.Temperature = req.Temperature
+	// Gemini 3.x flash models spend most of the output budget on hidden
+	// reasoning, which truncates a short interview answer. Disable thinking
+	// for flash/lite models; pro models keep their default budget.
+	if isGeminiFastModel(g.model) {
+		payload.GenerationConfig.ThinkingConfig = &geminiThinkingConfig{ThinkingBudget: 0}
+	}
 
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -133,7 +145,12 @@ func (g *Gemini) Stream(ctx context.Context, req Request) (<-chan Delta, error) 
 					return fmt.Errorf("Gemini stopped the answer (%s)", candidate.FinishReason)
 				}
 				for _, part := range candidate.Content.Parts {
-					if part.Text != "" && !sendDelta(ctx, out, Delta{Text: part.Text}) {
+					// Thought parts are internal reasoning; never show them
+					// to the candidate.
+					if part.Thought || part.Text == "" {
+						continue
+					}
+					if !sendDelta(ctx, out, Delta{Text: part.Text}) {
 						return io.EOF
 					}
 				}
@@ -146,4 +163,12 @@ func (g *Gemini) Stream(ctx context.Context, req Request) (<-chan Delta, error) 
 		sendDelta(ctx, out, Delta{Err: &Error{Code: CodeStreamFailed, Message: err.Error()}})
 	}()
 	return out, nil
+}
+
+// isGeminiFastModel reports whether the model supports disabling thinking.
+// Gemini 3.x flash/lite models spend most of a small output budget on hidden
+// reasoning, so Voicer turns it off to keep answers complete.
+func isGeminiFastModel(model string) bool {
+	name := strings.ToLower(model)
+	return strings.Contains(name, "flash") || strings.Contains(name, "lite")
 }

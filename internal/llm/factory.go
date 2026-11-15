@@ -14,7 +14,7 @@ const (
 	defaultAnthropicBaseURL = "https://api.anthropic.com"
 	defaultAnthropicModel   = "claude-3-5-haiku-latest"
 	defaultGeminiBaseURL    = "https://generativelanguage.googleapis.com/v1beta"
-	defaultGeminiModel      = "gemini-2.0-flash"
+	defaultGeminiModel      = "gemini-3.5-flash"
 )
 
 // Config is a resolved provider configuration.

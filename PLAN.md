@@ -346,6 +346,8 @@ type Delta struct {
   `anthropic-version: 2023-06-01`, события `content_block_delta` / `message_stop`.
 - Gemini (`internal/llm/gemini.go`): REST `streamGenerateContent?alt=sse`,
   `system_instruction`, `x-goog-api-key`; без Go SDK, только `net/http`.
+  Для flash/lite отключён thinking (`thinkingBudget: 0`), reasoning-части
+  отфильтровываются; дефолтная модель — `gemini-3.5-flash`.
 - Выбор провайдера (`internal/llm/factory.go`): `VOICER_LLM_PROVIDER` или
   автодетект по первому найденному ключу; `VOICER_LLM_MODEL` / `VOICER_LLM_BASE_URL`
   переопределяют модель и endpoint.
@@ -731,3 +733,29 @@ User-сообщение — нумерованный хвост транскри
   Keychain появится на шаге 5.
 
 Следующий шаг: сохранение контекста и пресетов, ключи в Keychain (шаг 5).
+
+### 2026-11-16 — живая проверка Gemini
+
+Сделано:
+
+- получен рабочий ключ Gemini, провайдер проверен против реального API;
+- `gemini-2.0-flash` больше недоступен новым ключам, дефолт заменён на `gemini-3.5-flash`;
+- у flash/lite отключён thinking (`thinkingConfig.thinkingBudget = 0`): без этого
+  Gemini 3.x тратит почти весь `max_tokens` на скрытые рассуждения и обрезает ответ
+  (`finishReason: MAX_TOKENS`, пустой `content`);
+- reasoning-части (`thought: true`) отфильтровываются и не попадают в UI;
+- ключ добавлен в `.env.local` (gitignored), в трекаемые файлы не попадает.
+
+Проверено:
+
+- прямой запрос к API: валидный ответ «Горутина — это легковесный поток исполнения…»;
+- упакованное приложение: `answer ready (188 chars)` по ручному вопросу;
+- полный E2E: системный звук → Deepgram (`ru`, `nova-3`) → Gemini →
+  `answer ready (193 chars)`;
+- `go test ./internal/llm -race` покрывает thinking-конфиг и фильтрацию reasoning-частей.
+
+Замечания:
+
+- бесплатный тариф Gemini периодически отвечает `429 RESOURCE_EXHAUSTED`; приложение
+  показывает это как `llm_stream_failed`, захват и транскрипт продолжают работать;
+- если ключ был передан в чате/логах, его стоит перевыпустить.

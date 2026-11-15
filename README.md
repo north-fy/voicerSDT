@@ -137,7 +137,7 @@ VOICER_DEEPGRAM_URL=ws://127.0.0.1:8765/v1/listen ./scripts/run.sh  # fake/self-
 |---|---|---|---|
 | `openai` | `OPENAI_API_KEY` | `https://api.openai.com/v1` | `gpt-4o-mini` |
 | `anthropic` | `ANTHROPIC_API_KEY` | `https://api.anthropic.com` | `claude-3-5-haiku-latest` |
-| `gemini` | `GEMINI_API_KEY` (или `GOOGLE_API_KEY`) | `https://generativelanguage.googleapis.com/v1beta` | `gemini-2.0-flash` |
+| `gemini` | `GEMINI_API_KEY` (или `GOOGLE_API_KEY`) | `https://generativelanguage.googleapis.com/v1beta` | `gemini-3.5-flash` |
 
 Провайдер выбирается автоматически по первому найденному ключу, либо явно:
 
@@ -167,6 +167,8 @@ VOICER_LLM_MODEL=anthropic/claude-sonnet-4.5 \
 - без ключа LLM транскрипт и захват звука продолжают работать, UI показывает
   `llm_key_missing` с подсказкой;
 - 401/403 дают `llm_auth_failed`, сетевые сбои — `llm_connect_failed`;
+- у Gemini flash/lite отключён thinking, иначе короткий ответ обрезается лимитом
+  `max_tokens`; внутренние reasoning-части не показываются;
 - новый `⌘⇧A` отменяет предыдущий ответ.
 
 Dev-хелперы для проверки без хоткея: `VOICER_AUTOSTART_ASK=<секунды>` и
