@@ -260,7 +260,13 @@ func (s *AppService) startTranscription(ctx context.Context, id int) {
 		return
 	}
 
-	recorder := stt.NewDeepgram(key, stt.WithEndpoint(os.Getenv("VOICER_DEEPGRAM_URL")))
+	recorder := stt.NewDeepgram(key,
+		stt.WithEndpoint(os.Getenv("VOICER_DEEPGRAM_URL")),
+		stt.WithLanguage(os.Getenv("VOICER_STT_LANGUAGE")),
+		stt.WithModel(os.Getenv("VOICER_STT_MODEL")),
+	)
+	log.Printf("voicer: stt language=%q model=%q",
+		envOr("VOICER_STT_LANGUAGE", "ru"), envOr("VOICER_STT_MODEL", "nova-3"))
 	go func() {
 		err := recorder.Start(ctx,
 			func(ev stt.Event) { s.handleTranscriptEvent(id, ev) },
@@ -535,6 +541,14 @@ func (s *AppService) emitError(payload ErrorPayload) {
 	s.lastError = &stored
 	s.mu.Unlock()
 	emit("error", payload)
+}
+
+// envOr returns the trimmed environment value or fallback when it is empty.
+func envOr(name, fallback string) string {
+	if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+		return value
+	}
+	return fallback
 }
 
 // emit is a nil-safe wrapper around the Wails event bus.

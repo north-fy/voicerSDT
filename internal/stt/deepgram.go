@@ -19,6 +19,9 @@ import (
 const (
 	deepgramEndpoint = "wss://api.deepgram.com/v1/listen"
 	deepgramModel    = "nova-3"
+	// defaultLanguage is Russian: Voicer is tuned for Russian-language
+	// interviews. "multi" is available through WithLanguage for mixed speech.
+	defaultLanguage = "ru"
 
 	audioQueueSize  = 32 // ~3.2 s of 100 ms chunks
 	keepAlivePeriod = 8 * time.Second
@@ -34,6 +37,8 @@ const (
 type Deepgram struct {
 	key      string
 	endpoint string
+	model    string
+	language string
 
 	// dialer, backoffBase and keepAlive are overridable in tests.
 	dialer      *websocket.Dialer
@@ -68,12 +73,34 @@ func WithEndpoint(endpoint string) Option {
 	}
 }
 
+// WithModel overrides the STT model. Empty keeps the default ("nova-3", which
+// Deepgram resolves to the latest nova-3-general release).
+func WithModel(model string) Option {
+	return func(d *Deepgram) {
+		if trimmed := strings.TrimSpace(model); trimmed != "" {
+			d.model = trimmed
+		}
+	}
+}
+
+// WithLanguage overrides the recognition language. Empty keeps the default
+// ("ru"). Use "multi" for mixed Russian/English speech.
+func WithLanguage(language string) Option {
+	return func(d *Deepgram) {
+		if trimmed := strings.TrimSpace(language); trimmed != "" {
+			d.language = trimmed
+		}
+	}
+}
+
 // NewDeepgram returns a transcriber for the given API key. The stream does not
 // connect until Start is called.
 func NewDeepgram(key string, opts ...Option) *Deepgram {
 	d := &Deepgram{
 		key:         strings.TrimSpace(key),
 		endpoint:    deepgramEndpoint,
+		model:       deepgramModel,
+		language:    defaultLanguage,
 		audio:       make(chan []byte, audioQueueSize),
 		backoffBase: backoffBase,
 		backoffMax:  backoffMax,
@@ -362,8 +389,8 @@ func (d *Deepgram) listenURL() string {
 	q.Set("encoding", "linear16")
 	q.Set("sample_rate", "16000")
 	q.Set("channels", "1")
-	q.Set("model", deepgramModel)
-	q.Set("language", "multi")
+	q.Set("model", d.model)
+	q.Set("language", d.language)
 	q.Set("interim_results", "true")
 	q.Set("smart_format", "true")
 	q.Set("endpointing", "300")

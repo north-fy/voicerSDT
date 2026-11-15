@@ -95,7 +95,8 @@ VOICER_AUTOSTART_LISTEN=1 ./scripts/run.sh dev
 
 ## Ключ Deepgram
 
-Транскрипция идёт через Deepgram streaming (`nova-3`, `language=multi`). Ключ читается из
+Транскрипция идёт через Deepgram streaming: модель `nova-3` (Deepgram сам подставляет
+последний релиз `nova-3-general`) и язык `ru` по умолчанию. Ключ читается из
 переменной `DEEPGRAM_API_KEY`; локально она лежит в `.env.local` (файл в `.gitignore`,
 в репозиторий не попадает):
 
@@ -108,8 +109,22 @@ task run:env           # то же через Taskfile
 - `scripts/run.sh dev` запускает `wails3 dev` с ключом из `.env.local`.
 - Без ключа захват звука работает, level meter реагирует, но UI покажет «Транскрипция недоступна».
 - Неверный ключ даёт `stt_auth_failed` (HTTP 401); захват при этом не останавливается.
-- В dev можно переопределить endpoint: `VOICER_DEEPGRAM_URL=ws://127.0.0.1:8765/v1/listen`.
 - `.env.local` — временное решение: хранение ключа в Keychain появится на шаге 5.
+
+Язык и модель можно переопределить без пересборки:
+
+```bash
+VOICER_STT_LANGUAGE=multi ./scripts/run.sh   # смешанная русская/английская речь
+VOICER_STT_LANGUAGE=en VOICER_STT_MODEL=nova-2 ./scripts/run.sh
+VOICER_STT_MODEL=nova-3-medical ./scripts/run.sh
+VOICER_DEEPGRAM_URL=ws://127.0.0.1:8765/v1/listen ./scripts/run.sh  # fake/self-hosted endpoint
+```
+
+Про модели Nova: `nova-3` — актуальное поколение Deepgram (в каталоге аккаунта последняя
+версия `nova-3-general` от 2026-10-16, модели Nova-4 нет). Nova-3 поддерживает русский
+(`ru`, `ru-RU`, `ru-Latn`) нативно, поэтому отдельная старая `nova-2-general` для русского
+не нужна. Когда Deepgram выпустит следующее поколение, достаточно передать его имя через
+`VOICER_STT_MODEL` — код не привязан к конкретной модели.
 
 ## Хоткеи
 
@@ -143,19 +158,19 @@ go test ./internal/... -race
 - С неверным ключом против реального Deepgram: `stt_auth_failed: HTTP 401`, захват не останавливается.
 - Полный путь STT проверен на локальном fake-Deepgram:
   `DEEPGRAM_API_KEY=fake VOICER_DEEPGRAM_URL=ws://127.0.0.1:8765/v1/listen VOICER_AUTOSTART_LISTEN=1`.
-- Живой тест с настоящим ключом (речь синтезируется через `say`, WAV 16 kHz mono):
-  распознаётся фраза «Hello. This is a test of the Voicer transcription system.».
+- Живой тест с настоящим ключом (русская речь через `say -v Milena`, WAV 16 kHz mono):
+  распознаётся «Привет. Это тест системы транскрипции Voicer.» и следующая фраза.
 
 ```bash
-say -v Samantha -o speech.aiff "Hello, this is a test of the Voicer transcription system."
+say -v Milena -o speech.aiff "Привет! Это тест системы транскрипции Voicer. Мы проверяем распознавание русской речи."
 afconvert -f WAVE -d LEI16@16000 -c 1 speech.aiff speech.wav
 
 VOICER_DEEPGRAM_LIVE=1 DEEPGRAM_API_KEY=... VOICER_STT_SAMPLE=./speech.wav \
-  go test ./internal/stt -run TestDeepgramLive -v
+  VOICER_STT_EXPECT="тест,транскрипц" go test ./internal/stt -run TestDeepgramLive -v
 ```
 
-- E2E с настоящим ключом: `DEEPGRAM_API_KEY=... VOICER_AUTOSTART_LISTEN=1` + `afplay speech.wav`
-  → в логе `stt connected` и финальные реплики из системного звука.
+- E2E с настоящим ключом: `VOICER_AUTOSTART_LISTEN=1 ./scripts/run.sh` + `afplay speech.wav`
+  → в логе `stt language="ru" model="nova-3"`, `stt connected` и русские реплики из системного звука.
 - `wails3 build` и `wails3 package` проходят, `.app` подписан ad-hoc, хелпер лежит в
   `bin/voicer.app/Contents/MacOS/audiocap`.
 

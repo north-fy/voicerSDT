@@ -129,7 +129,7 @@ func TestDeepgramStreamsPartialAndFinal(t *testing.T) {
 			"sample_rate":      "16000",
 			"channels":         "1",
 			"model":            "nova-3",
-			"language":         "multi",
+			"language":         "ru",
 			"interim_results":  "true",
 			"smart_format":     "true",
 			"endpointing":      "300",
@@ -307,10 +307,12 @@ func TestDeepgramIgnoresUtteranceEnd(t *testing.T) {
 }
 
 // TestDeepgramLive checks the real Deepgram service with a speech sample.
-// It is skipped unless explicitly enabled:
+// It is skipped unless explicitly enabled. Language defaults to "ru"; the
+// expectation is any of VOICER_STT_EXPECT substrings (comma-separated):
 //
 //	VOICER_DEEPGRAM_LIVE=1 DEEPGRAM_API_KEY=... \
-//	VOICER_STT_SAMPLE=/path/to/speech.wav go test ./internal/stt -run Live -v
+//	VOICER_STT_SAMPLE=/path/to/speech.wav \
+//	VOICER_STT_EXPECT="тест,транскрипц" go test ./internal/stt -run Live -v
 func TestDeepgramLive(t *testing.T) {
 	if os.Getenv("VOICER_DEEPGRAM_LIVE") != "1" {
 		t.Skip("set VOICER_DEEPGRAM_LIVE=1 to run the live Deepgram test")
@@ -323,6 +325,11 @@ func TestDeepgramLive(t *testing.T) {
 	if samplePath == "" {
 		t.Fatal("VOICER_STT_SAMPLE must point to a 16 kHz mono s16le WAV file")
 	}
+	language := strings.TrimSpace(os.Getenv("VOICER_STT_LANGUAGE"))
+	if language == "" {
+		language = defaultLanguage
+	}
+	expect := splitExpectations(envOrTest("VOICER_STT_EXPECT", "voicer,transcription"))
 
 	pcm, err := readWAVPCM(samplePath)
 	if err != nil {
@@ -331,7 +338,7 @@ func TestDeepgramLive(t *testing.T) {
 	// A trailing second of silence lets Deepgram endpoint the last utterance.
 	pcm = append(pcm, make([]byte, SampleSilenceBytes)...)
 
-	d := NewDeepgram(key)
+	d := NewDeepgram(key, WithLanguage(language))
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
@@ -366,8 +373,9 @@ func TestDeepgramLive(t *testing.T) {
 			if ev.Final {
 				finals = append(finals, ev.Text)
 				joined := strings.ToLower(strings.Join(finals, " "))
-				if strings.Contains(joined, "voicer") || strings.Contains(joined, "transcription") {
-					t.Logf("partials=%d finals=%d text=%q", len(partials), len(finals), strings.Join(finals, " "))
+				if containsAny(joined, expect) {
+					t.Logf("language=%s partials=%d finals=%d text=%q",
+						language, len(partials), len(finals), strings.Join(finals, " "))
 					return
 				}
 			} else {
@@ -379,12 +387,68 @@ func TestDeepgramLive(t *testing.T) {
 				t.Fatalf("stream failed: %s: %s", st.State, st.Message)
 			}
 		case <-deadline:
-			t.Fatalf("no matching final transcript; finals=%q partials=%q", finals, partials)
+			t.Fatalf("no matching final transcript; want one of %q; finals=%q partials=%q",
+				expect, finals, partials)
 		}
 	}
 }
 
 const SampleSilenceBytes = 16000 * 2
+
+func TestDeepgramDefaultsAndOverrides(t *testing.T) {
+	d := NewDeepgram("key")
+	u, err := url.Parse(d.listenURL())
+	if err != nil {
+		t.Fatalf("parse listen URL: %v", err)
+	}
+	q := u.Query()
+	if got := q.Get("language"); got != "ru" {
+		t.Fatalf("default language = %q, want ru", got)
+	}
+	if got := q.Get("model"); got != "nova-3" {
+		t.Fatalf("default model = %q, want nova-3", got)
+	}
+
+	custom := NewDeepgram("key", WithLanguage("multi"), WithModel("nova-3-general"))
+	u, err = url.Parse(custom.listenURL())
+	if err != nil {
+		t.Fatalf("parse listen URL: %v", err)
+	}
+	q = u.Query()
+	if got := q.Get("language"); got != "multi" {
+		t.Fatalf("custom language = %q, want multi", got)
+	}
+	if got := q.Get("model"); got != "nova-3-general" {
+		t.Fatalf("custom model = %q, want nova-3-general", got)
+	}
+}
+
+func splitExpectations(raw string) []string {
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if trimmed := strings.ToLower(strings.TrimSpace(part)); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func containsAny(text string, needles []string) bool {
+	for _, needle := range needles {
+		if strings.Contains(text, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func envOrTest(name, fallback string) string {
+	if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+		return value
+	}
+	return fallback
+}
 
 func readWAVPCM(path string) ([]byte, error) {
 	raw, err := os.ReadFile(path)

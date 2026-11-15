@@ -301,9 +301,11 @@ Swift-хелпер:
 
 - `wss://api.deepgram.com/v1/listen`, заголовок `Authorization: Token <key>`;
 - `encoding=linear16`, `sample_rate=16000`, `channels=1`;
-- `model=nova-3`, `language=multi`, `interim_results=true`, `smart_format=true`;
+- `model=nova-3`, `language=ru`, `interim_results=true`, `smart_format=true`;
 - `endpointing=300`, `utterance_end_ms=1000`;
-- KeepAlive раз в 8 секунд.
+- KeepAlive раз в 8 секунд;
+- переопределения без пересборки: `VOICER_STT_LANGUAGE` (например, `multi` для смешанной речи)
+  и `VOICER_STT_MODEL` (`nova-3-general`, `nova-3-medical`, `nova-2` и т. п.).
 
 Поведение:
 
@@ -316,6 +318,10 @@ Swift-хелпер:
 - `VOICER_DEEPGRAM_URL` переопределяет endpoint (self-hosted Deepgram и локальные тесты);
 - без ключа сервис не запускает STT и присылает `stt_key_missing`, но захват звука продолжает работать;
 - коды ошибок: `stt_key_missing`, `stt_auth_failed`, `stt_connect_failed`, `stt_stream_failed`.
+
+Модели: `nova-3` — актуальное поколение в каталоге Deepgram (последняя версия
+`nova-3-general` от 2026-10-16, Nova-4 отсутствует). Русский поддерживается нативно
+(`ru`, `ru-RU`, `ru-Latn`), поэтому дефолт — `language=ru`, а не `multi`.
 
 ### 9.4 LLM
 
@@ -642,5 +648,28 @@ User-сообщение: хвост транскрипта (10–12 реплик
   `./scripts/run.sh dev`; Keychain заменит `.env.local` на шаге 5;
 - Deepgram тарифицируется по секундам аудио; при простое захват всё равно отправляет тишину,
   пока включён режим «Слушать».
+
+Следующий шаг: LLM-провайдеры и ответ по хоткею с учётом контекста (шаг 4).
+
+### 2026-11-15 — русский режим STT
+
+Сделано:
+
+- `language=ru` по умолчанию в `internal/stt/deepgram.go` (было `multi`);
+- опции `WithLanguage` / `WithModel` и env-переопределения `VOICER_STT_LANGUAGE`,
+  `VOICER_STT_MODEL` — язык и модель меняются без пересборки;
+- при старте STT в лог пишется фактическая пара `language=… model=…`;
+- живой тест `TestDeepgramLive` параметризован языком и ожидаемой подстрокой
+  (`VOICER_STT_LANGUAGE`, `VOICER_STT_EXPECT`).
+
+Проверено:
+
+- `go test ./internal/... -race` проходит, тест параметров запроса ждёт `language=ru`;
+- живой Deepgram с русским сэмплом (`say -v Milena`):
+  «Привет. Это тест системы транскрипции Voicer.»;
+- E2E через `.app` с системным звуком: `stt language="ru" model="nova-3"` и две русские
+  реплики в логе;
+- каталог моделей аккаунта: Nova-3 актуален (версия `nova-3-general` 2026-10-16),
+  Nova-4 нет, русский в Nova-3 поддерживается.
 
 Следующий шаг: LLM-провайдеры и ответ по хоткею с учётом контекста (шаг 4).
