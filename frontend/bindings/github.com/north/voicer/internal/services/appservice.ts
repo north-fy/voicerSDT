@@ -3,8 +3,8 @@
 
 /**
  * AppService is the bridge between the overlay UI and the Go backend.
- * It owns the capture session, the Deepgram stream and the transcript cache;
- * the LLM is added in the next step.
+ * It owns the capture session, the Deepgram stream, the transcript cache and
+ * the streaming LLM answer.
  * @module
  */
 
@@ -17,11 +17,12 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 import * as $models from "./models.js";
 
 /**
- * Ask streams a stub answer so the UI pipeline can be exercised before the
- * LLM integration lands. A new call cancels the previous one.
+ * Ask streams an answer to the latest interview question. A new call cancels
+ * the previous one. The question is taken from input.Question, then the
+ * in-flight transcript, then the last finished utterance.
  */
-export function Ask(question: string): $CancellablePromise<void> {
-    return $Call.ByID(247367866, question);
+export function Ask(input: $models.AskInput): $CancellablePromise<void> {
+    return $Call.ByID(247367866, input);
 }
 
 /**
@@ -51,6 +52,13 @@ export function DeepgramKeyPresent(): $CancellablePromise<boolean> {
  */
 export function Interim(): $CancellablePromise<string> {
     return $Call.ByID(502676239);
+}
+
+/**
+ * LLMStatus reports the configured provider for the settings UI.
+ */
+export function LLMStatus(): $CancellablePromise<$models.LLMStatusPayload> {
+    return $Call.ByID(2210561090);
 }
 
 /**

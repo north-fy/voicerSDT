@@ -4,6 +4,7 @@ import {AppService} from '../bindings/github.com/north/voicer/internal/services'
 import type {
   ErrorPayload,
   FinalPayload,
+  LLMStatusPayload,
   PartialPayload,
   STTStatusPayload,
 } from '../bindings/github.com/north/voicer/internal/services'
@@ -39,6 +40,17 @@ const sttStateLabels: Record<string, string> = {
 }
 
 const isSTTError = (code: string) => code.startsWith('stt_')
+const isLLMError = (code: string) => code.startsWith('llm_')
+
+function errorTitle(payload: ErrorPayload): string {
+  if (isSTTError(payload.code)) {
+    return 'Транскрипция недоступна'
+  }
+  if (isLLMError(payload.code)) {
+    return payload.code === 'llm_no_question' ? 'Некуда отвечать' : 'LLM недоступна'
+  }
+  return 'Захват звука не запустился'
+}
 
 function errorText(payload: ErrorPayload): string {
   switch (payload.code) {
@@ -48,6 +60,10 @@ function errorText(payload: ErrorPayload): string {
       return 'Ключ Deepgram не задан. Захват звука работает, но речь не распознаётся.'
     case 'stt_auth_failed':
       return 'Deepgram отклонил ключ. Проверь DEEPGRAM_API_KEY и перезапусти приложение.'
+    case 'llm_key_missing':
+      return 'Ключ LLM не задан. Транскрипт работает, но ответить пока некому.'
+    case 'llm_auth_failed':
+      return 'Провайдер LLM отклонил ключ. Проверь ключ и перезапусти Voicer.'
     default:
       return payload.message
   }
@@ -60,6 +76,9 @@ function errorHint(payload: ErrorPayload): string | null {
     case 'stt_key_missing':
     case 'stt_auth_failed':
       return 'export DEEPGRAM_API_KEY=… и запусти Voicer из терминала: приложение из Finder не видит переменные оболочки.'
+    case 'llm_key_missing':
+    case 'llm_auth_failed':
+      return 'Добавь OPENAI_API_KEY, ANTHROPIC_API_KEY или GEMINI_API_KEY в .env.local и перезапусти Voicer.'
     default:
       return null
   }
@@ -99,6 +118,7 @@ function App() {
   const [sttState, setSttState] = useState('')
   const [sttMessage, setSttMessage] = useState('')
   const [deepgramKey, setDeepgramKey] = useState<boolean | null>(null)
+  const [llmStatus, setLlmStatus] = useState<LLMStatusPayload | null>(null)
 
   // Context fields are local-only for now; persistence lands in step 5.
   const [topic, setTopic] = useState('Go backend, senior')
@@ -119,6 +139,10 @@ function App() {
       setSttState(status.state ?? '')
       setSttMessage(status.message ?? '')
     })
+  }
+
+  const refreshLLM = () => {
+    void AppService.LLMStatus().then(setLlmStatus)
   }
 
   useEffect(() => {
@@ -147,7 +171,10 @@ function App() {
     const offDelta = Events.On(AnswerDelta, (event) => {
       setAnswer((prev) => prev + event.data)
     })
-    const offDone = Events.On(AnswerDone, () => {
+    const offDone = Events.On(AnswerDone, (event) => {
+      if (typeof event.data === 'string' && event.data) {
+        setAnswer(event.data)
+      }
       setAnswering(false)
     })
     const offView = Events.On(UiView, (event) => {
@@ -207,6 +234,7 @@ function App() {
     void AppService.SetExpanded(true)
     refreshPermission()
     refreshSTT()
+    refreshLLM()
 
     return () => {
       offState()
@@ -297,7 +325,7 @@ function App() {
     const question = input.trim()
     setInput('')
     setView('assistant')
-    void AppService.Ask(question)
+    void AppService.Ask({topic, skills, prompt, question})
   }
 
   const cancel = () => {
@@ -380,11 +408,7 @@ function App() {
         {audioError && (
           <div className="error-banner">
             <div className="error-body">
-              <strong>
-                {isSTTError(audioError.code)
-                  ? 'Транскрипция недоступна'
-                  : 'Захват звука не запустился'}
-              </strong>
+              <strong>{errorTitle(audioError)}</strong>
               <p>{errorText(audioError)}</p>
               {errorHint(audioError) && (
                 <p className="error-hint">{errorHint(audioError)}</p>
@@ -396,7 +420,7 @@ function App() {
                   Настройки macOS
                 </button>
               )}
-              {sessionState !== 'listening' && (
+              {sessionState !== 'listening' && !isLLMError(audioError.code) && (
                 <button className="primary-btn" onClick={toggleListening} disabled={busy}>
                   {busy ? 'Запуск…' : 'Повторить'}
                 </button>
@@ -603,6 +627,40 @@ function App() {
                       sttMessage ? ` — ${sttMessage}` : ''
                     }`
                   : 'Ключ читается из DEEPGRAM_API_KEY. Хранение в Keychain появится на шаге 5.'}
+              </p>
+            </section>
+            <section className="permission-card">
+              <div className="permission-head">
+                <span className={`status-dot ${llmStatus?.keyPresent ? 'is-live' : ''}`}/>
+                <span className="permission-title">LLM</span>
+                <span
+                  className={`permission-state ${
+                    llmStatus?.keyPresent
+                      ? 'is-granted'
+                      : llmStatus
+                        ? 'is-denied'
+                        : ''
+                  }`}
+                >
+                  {llmStatus === null
+                    ? 'проверка…'
+                    : llmStatus.keyPresent
+                      ? 'ключ найден'
+                      : 'нет ключа'}
+                </span>
+              </div>
+              <div className="permission-actions">
+                <button className="ghost-btn" onClick={refreshLLM}>
+                  Проверить
+                </button>
+              </div>
+              <p className="settings-note">
+                {llmStatus?.keyPresent
+                  ? `Провайдер: ${llmStatus.provider || 'openai'}, модель: ${
+                      llmStatus.model || 'по умолчанию'
+                    }. Ключ читается из OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY.`
+                  : llmStatus?.message ||
+                    'Добавь ключ провайдера в .env.local и перезапусти Voicer.'}
               </p>
             </section>
             <button className="primary-btn" onClick={() => setView('assistant')}>

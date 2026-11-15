@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/north/voicer/internal/audio"
+	"github.com/north/voicer/internal/llm"
+	"github.com/north/voicer/internal/prompt"
 	"github.com/north/voicer/internal/stt"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -20,7 +22,7 @@ type ErrorPayload struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 	// Action names the UI affordance: "screen_recording" shows permission help,
-	// "deepgram_key" explains how to provide the STT key.
+	// "deepgram_key" explains how to provide the STT key, "llm_key" the LLM key.
 	Action string `json:"action,omitempty"`
 }
 
@@ -41,14 +43,35 @@ type STTStatusPayload struct {
 	Message string `json:"message,omitempty"`
 }
 
+// AskInput carries the candidate profile and an optional manual question.
+// Empty profile fields fall back to prompt defaults.
+type AskInput struct {
+	Topic    string `json:"topic,omitempty"`
+	Skills   string `json:"skills,omitempty"`
+	Prompt   string `json:"prompt,omitempty"`
+	Question string `json:"question,omitempty"`
+}
+
+// LLMStatusPayload describes the configured answer provider.
+type LLMStatusPayload struct {
+	Provider   string `json:"provider"`
+	Model      string `json:"model"`
+	KeyPresent bool   `json:"keyPresent"`
+	Message    string `json:"message,omitempty"`
+}
+
 const (
 	// transcriptLimit caps the utterances kept in memory for answer building.
 	transcriptLimit = 50
+	// answerTranscriptTurns is the transcript tail sent to the model.
+	answerTranscriptTurns = 12
+	answerMaxTokens       = 500
+	answerTemperature     = 0.4
 )
 
 // AppService is the bridge between the overlay UI and the Go backend.
-// It owns the capture session, the Deepgram stream and the transcript cache;
-// the LLM is added in the next step.
+// It owns the capture session, the Deepgram stream, the transcript cache and
+// the streaming LLM answer.
 type AppService struct {
 	mu sync.Mutex
 
@@ -446,9 +469,58 @@ func (s *AppService) SetExpanded(expanded bool) {
 	window.SetSize(380, 64)
 }
 
-// Ask streams a stub answer so the UI pipeline can be exercised before the
-// LLM integration lands. A new call cancels the previous one.
-func (s *AppService) Ask(question string) {
+// Ask streams an answer to the latest interview question. A new call cancels
+// the previous one. The question is taken from input.Question, then the
+// in-flight transcript, then the last finished utterance.
+func (s *AppService) Ask(input AskInput) {
+	question := strings.TrimSpace(input.Question)
+
+	s.mu.Lock()
+	start := len(s.transcript) - answerTranscriptTurns
+	if start < 0 {
+		start = 0
+	}
+	turns := make([]string, 0, answerTranscriptTurns+1)
+	for _, entry := range s.transcript[start:] {
+		if text := strings.TrimSpace(entry.Text); text != "" {
+			turns = append(turns, text)
+		}
+	}
+	interim := strings.TrimSpace(s.interim)
+	s.mu.Unlock()
+
+	switch {
+	case question != "":
+		turns = append(turns, question)
+	case interim != "":
+		question = interim
+		turns = append(turns, interim)
+	case len(turns) > 0:
+		question = turns[len(turns)-1]
+	}
+
+	if len(turns) == 0 {
+		s.emitLLMError(&llm.Error{
+			Code:    llm.CodeNoQuestion,
+			Message: "Пока нет вопроса: включи «Слушать» или введи вопрос вручную.",
+		})
+		return
+	}
+
+	provider, err := llm.FromEnv()
+	if err != nil {
+		s.emitLLMError(err)
+		return
+	}
+
+	system, user := prompt.Build(prompt.Context{
+		Topic:        input.Topic,
+		Skills:       input.Skills,
+		CustomPrompt: input.Prompt,
+		Language:     prompt.DefaultLanguage,
+		Style:        prompt.DefaultStyle,
+	}, turns)
+
 	s.mu.Lock()
 	if s.cancelAnswer != nil {
 		s.cancelAnswer()
@@ -464,6 +536,9 @@ func (s *AppService) Ask(question string) {
 	emit("state", "answering")
 
 	go func() {
+		var answer strings.Builder
+		failed := false
+
 		defer func() {
 			s.mu.Lock()
 			// A newer Ask() may have replaced this stream; only the latest
@@ -475,24 +550,83 @@ func (s *AppService) Ask(question string) {
 			s.answering = false
 			s.cancelAnswer = nil
 			s.mu.Unlock()
-			emit("answer:done", "")
+			if answer.Len() > 0 {
+				log.Printf("voicer: answer ready (%d chars): %.120s", answer.Len(), answer.String())
+			}
+			emit("answer:done", answer.String())
 			s.emitState()
 		}()
 
-		chunks := []string{
-			"LLM ещё не подключён. ",
-			"Это заглушка пайплайна: хоткей, события и стриминг уже работают. ",
-			"На следующем шаге сюда придёт ответ модели с учётом темы, навыков и промпта.",
+		deltas, err := provider.Stream(ctx, llm.Request{
+			System: system,
+			Messages: []llm.Message{
+				{Role: "user", Content: user},
+			},
+			MaxTokens:   answerMaxTokens,
+			Temperature: answerTemperature,
+		})
+		if err != nil {
+			failed = true
+			s.emitLLMError(err)
+			return
 		}
-		for _, chunk := range chunks {
-			select {
-			case <-ctx.Done():
+
+		for delta := range deltas {
+			if !s.isCurrentAnswer(id) {
 				return
-			case <-time.After(140 * time.Millisecond):
 			}
-			emit("answer:delta", chunk)
+			if delta.Err != nil {
+				failed = true
+				s.emitLLMError(delta.Err)
+				break
+			}
+			if delta.Text == "" {
+				continue
+			}
+			answer.WriteString(delta.Text)
+			emit("answer:delta", delta.Text)
+		}
+
+		if !failed && answer.Len() == 0 && ctx.Err() == nil {
+			s.emitLLMError(&llm.Error{
+				Code:    llm.CodeStreamFailed,
+				Message: "Провайдер вернул пустой ответ.",
+			})
 		}
 	}()
+}
+
+func (s *AppService) isCurrentAnswer(id int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.answerID == id && s.answering
+}
+
+// emitLLMError reports a provider failure without stopping audio capture.
+func (s *AppService) emitLLMError(err error) {
+	payload := ErrorPayload{Code: llm.CodeStreamFailed, Message: err.Error()}
+	var llmErr *llm.Error
+	if errors.As(err, &llmErr) {
+		payload.Code = llmErr.Code
+		payload.Message = llmErr.Message
+	}
+	switch payload.Code {
+	case llm.CodeKeyMissing, llm.CodeAuthFailed, llm.CodeNotConfigured:
+		payload.Action = "llm_key"
+	}
+	log.Printf("voicer: llm failed: %s: %s", payload.Code, payload.Message)
+	s.emitError(payload)
+}
+
+// LLMStatus reports the configured provider for the settings UI.
+func (s *AppService) LLMStatus() LLMStatusPayload {
+	status := llm.CurrentStatus(os.Getenv)
+	return LLMStatusPayload{
+		Provider:   status.Provider,
+		Model:      status.Model,
+		KeyPresent: status.KeyPresent,
+		Message:    status.Message,
+	}
 }
 
 // Cancel stops the current answer stream.
