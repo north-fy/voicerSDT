@@ -7,8 +7,10 @@ export {
 };
 
 export type {
+    AskInput,
     ErrorPayload,
     FinalPayload,
+    LLMStatusPayload,
     PartialPayload,
     STTStatusPayload
 } from "./models.js";

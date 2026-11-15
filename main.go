@@ -4,6 +4,8 @@ import (
 	"embed"
 	"log"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/north/voicer/internal/services"
@@ -128,6 +130,10 @@ func main() {
 	trayMenu.Add("Настройки").OnClick(func(*application.Context) {
 		showSettings()
 	})
+	trayMenu.Add("Ответить").OnClick(func(*application.Context) {
+		overlay.Show()
+		appService.Ask(services.AskInput{})
+	})
 	trayMenu.AddSeparator()
 	trayMenu.Add("Выход").OnClick(func(*application.Context) {
 		appService.Shutdown()
@@ -149,14 +155,26 @@ func main() {
 	})
 	registerShortcut("CmdOrCtrl+Shift+A", func() {
 		overlay.Show()
-		appService.Ask("")
+		appService.Ask(services.AskInput{})
 	})
 
-	// Development helper: start capture as soon as the UI is ready, without a
-	// hotkey, so audio can be verified from a terminal.
+	// Development helpers: start capture and/or ask a question from the
+	// current transcript without touching the hotkeys, so the full pipeline can
+	// be verified from a terminal.
 	overlay.OnWindowEvent(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
 		if os.Getenv("VOICER_AUTOSTART_LISTEN") == "1" {
 			go appService.StartListening()
+		}
+		if raw := strings.TrimSpace(os.Getenv("VOICER_AUTOSTART_ASK")); raw != "" {
+			delay := 5
+			if seconds, err := strconv.Atoi(raw); err == nil && seconds > 0 {
+				delay = seconds
+			}
+			question := strings.TrimSpace(os.Getenv("VOICER_AUTOSTART_QUESTION"))
+			go func() {
+				time.Sleep(time.Duration(delay) * time.Second)
+				appService.Ask(services.AskInput{Question: question})
+			}()
 		}
 	})
 

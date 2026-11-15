@@ -2,9 +2,15 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/north/voicer/internal/llm"
 	"github.com/north/voicer/internal/stt"
 )
 
@@ -146,5 +152,138 @@ func TestSTTStartErrorIsReported(t *testing.T) {
 	s.handleSTTStartError(2, &stt.Error{Code: stt.CodeConnectFailed, Message: "late"})
 	if got := s.LastError().Code; got != stt.CodeAuthFailed {
 		t.Fatalf("stale error replaced the last error: %q", got)
+	}
+}
+
+func clearLLMEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{
+		"VOICER_LLM_PROVIDER", "VOICER_LLM_MODEL", "VOICER_LLM_BASE_URL",
+		"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
+	} {
+		t.Setenv(name, "")
+	}
+}
+
+func TestAskWithoutKeyReportsError(t *testing.T) {
+	clearLLMEnv(t)
+	s := NewAppService()
+
+	s.Ask(AskInput{Question: "Расскажи про горутины"})
+
+	last := s.LastError()
+	if last == nil || last.Code != llm.CodeKeyMissing {
+		t.Fatalf("last error = %+v, want %q", last, llm.CodeKeyMissing)
+	}
+	if last.Action != "llm_key" {
+		t.Fatalf("action = %q, want llm_key", last.Action)
+	}
+	if s.State() != "idle" {
+		t.Fatalf("state = %q, want idle", s.State())
+	}
+}
+
+func TestAskWithoutQuestionReportsError(t *testing.T) {
+	clearLLMEnv(t)
+	t.Setenv("OPENAI_API_KEY", "test-key")
+	s := NewAppService()
+
+	s.Ask(AskInput{})
+
+	last := s.LastError()
+	if last == nil || last.Code != llm.CodeNoQuestion {
+		t.Fatalf("last error = %+v, want %q", last, llm.CodeNoQuestion)
+	}
+}
+
+func TestAskStreamsAnswerFromFakeProvider(t *testing.T) {
+	clearLLMEnv(t)
+	t.Setenv("VOICER_LLM_PROVIDER", "openai")
+	t.Setenv("OPENAI_API_KEY", "test-key")
+	t.Setenv("VOICER_LLM_MODEL", "test-model")
+
+	type request struct {
+		Model    string `json:"model"`
+		Messages []struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		} `json:"messages"`
+		Stream bool `json:"stream"`
+	}
+	requests := make(chan request, 1)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body request
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		requests <- body
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Горутины — \"}}]}\n\n")
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"легковесные потоки.\"}}]}\n\n")
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	t.Setenv("VOICER_LLM_BASE_URL", srv.URL)
+
+	s := NewAppService()
+	s.listening = true
+	s.listenID = 1
+	s.transcript = []FinalPayload{
+		{Text: "Расскажи про горутины"},
+		{Text: "И чем они отличаются от потоков?"},
+	}
+
+	s.Ask(AskInput{Topic: "Go backend", Skills: "Go, gRPC", Prompt: "Без воды"})
+
+	select {
+	case body := <-requests:
+		if body.Model != "test-model" || !body.Stream {
+			t.Fatalf("request = %+v", body)
+		}
+		if len(body.Messages) != 2 {
+			t.Fatalf("messages = %+v, want system + user", body.Messages)
+		}
+		if !strings.Contains(body.Messages[0].Content, "Go backend") ||
+			!strings.Contains(body.Messages[0].Content, "Go, gRPC") ||
+			!strings.Contains(body.Messages[0].Content, "Без воды") {
+			t.Fatalf("system prompt is missing context:\n%s", body.Messages[0].Content)
+		}
+		user := body.Messages[1].Content
+		if !strings.Contains(user, "Расскажи про горутины") || !strings.Contains(user, "И чем они отличаются от потоков?") {
+			t.Fatalf("user prompt is missing transcript turns:\n%s", user)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("provider did not receive a request")
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for s.State() == "answering" {
+		if time.Now().After(deadline) {
+			t.Fatalf("answer did not finish; state = %q", s.State())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestAskUsesInterimWhenTranscriptEmpty(t *testing.T) {
+	clearLLMEnv(t)
+	t.Setenv("OPENAI_API_KEY", "test-key")
+	t.Setenv("VOICER_LLM_BASE_URL", "http://127.0.0.1:1")
+
+	s := NewAppService()
+	s.listening = true
+	s.listenID = 1
+	s.interim = "что такое контекст в Go?"
+
+	s.Ask(AskInput{})
+
+	// The request fails to connect, but the interim was accepted as a question:
+	// the error must be a connection failure, not "no question".
+	time.Sleep(100 * time.Millisecond)
+	last := s.LastError()
+	if last == nil || last.Code == llm.CodeNoQuestion {
+		t.Fatalf("last error = %+v, want a stream/connect error", last)
 	}
 }

@@ -2,7 +2,7 @@
 
 Личный AI-ассистент для технических собеседований: слушает системный звук, показывает live-транскрипт и подсказывает ответ по горячей клавише.
 
-> **Статус:** MVP-0, шаг 3 из 6 выполнен. Работают оверлей, трей, хоткеи, content protection, захват системного звука и live-транскрипт через Deepgram. LLM и сохранение настроек — следующие шаги.
+> **Статус:** MVP-0, шаг 4 из 6 выполнен. Работают оверлей, трей, хоткеи, content protection, захват системного звука, live-транскрипт через Deepgram и ответ LLM по хоткею с учётом контекста. Сохранение настроек и Keychain — следующий шаг.
 >
 > Платформа: macOS. Архитектура готова к будущему Windows-порту.
 >
@@ -22,12 +22,13 @@
 - Устойчивость STT: keepalive, реконнект с backoff, понятные статусы подключения.
 - Онбординг разрешения Screen Recording: статус в настройках, кнопки «Запросить доступ» и «Настройки macOS», понятная ошибка с повтором.
 - Онбординг ключа Deepgram: ошибка `stt_key_missing` не останавливает захват звука.
-- Заглушка пайплайна ответа: `answer:start` → `answer:delta` → `answer:done`.
+- Ответ LLM по `⌘⇧A`: стриминг в оверлей, учёт темы, навыков, промпта и последних 12 реплик.
+- Провайдеры: OpenAI-совместимый (OpenAI, OpenRouter, DeepSeek, vLLM), Anthropic, Gemini.
+- Отмена ответа, повторный запрос, понятные ошибки ключа/авторизации без остановки транскрипта.
 - Настройки контекста (тема, навыки, промпт) — пока локально в UI, без сохранения.
 
 ## Чего ещё нет
 
-- Реальных LLM-провайдеров.
 - Сохранения настроек и ключей (Keychain).
 - Скриншотов, истории, мок-интервью.
 
@@ -39,6 +40,7 @@
 - Node.js + npm (установлен Node 26.13.1).
 - Xcode Command Line Tools: нужны `swiftc` для аудио-хелпера и подпись `.app`.
 - Ключ Deepgram для транскрипции.
+- Ключ одного LLM-провайдера для ответов: OpenAI, Anthropic или Gemini.
 
 ## Сборка и запуск
 
@@ -126,15 +128,61 @@ VOICER_DEEPGRAM_URL=ws://127.0.0.1:8765/v1/listen ./scripts/run.sh  # fake/self-
 не нужна. Когда Deepgram выпустит следующее поколение, достаточно передать его имя через
 `VOICER_STT_MODEL` — код не привязан к конкретной модели.
 
+## LLM
+
+Ответ по `⌘⇧A` стримится от выбранного провайдера. Ключи читаются из окружения
+(`.env.local` подхватывается `scripts/run.sh`):
+
+| Провайдер | Ключ | База по умолчанию | Модель по умолчанию |
+|---|---|---|---|
+| `openai` | `OPENAI_API_KEY` | `https://api.openai.com/v1` | `gpt-4o-mini` |
+| `anthropic` | `ANTHROPIC_API_KEY` | `https://api.anthropic.com` | `claude-3-5-haiku-latest` |
+| `gemini` | `GEMINI_API_KEY` (или `GOOGLE_API_KEY`) | `https://generativelanguage.googleapis.com/v1beta` | `gemini-3.5-flash` |
+
+Провайдер выбирается автоматически по первому найденному ключу, либо явно:
+
+```bash
+VOICER_LLM_PROVIDER=openai \
+OPENAI_API_KEY=sk-... \
+VOICER_LLM_MODEL=gpt-4o-mini \
+./scripts/run.sh
+```
+
+OpenAI-совместимый адаптер работает с любым шлюзом (OpenRouter, DeepSeek, vLLM):
+
+```bash
+VOICER_LLM_PROVIDER=openai \
+OPENAI_API_KEY=sk-... \
+VOICER_LLM_BASE_URL=https://openrouter.ai/api/v1 \
+VOICER_LLM_MODEL=anthropic/claude-sonnet-4.5 \
+./scripts/run.sh
+```
+
+Поведение:
+
+- модель получает system-промпт (тема, навыки, инструкции, язык `ru`, формат) и
+  последние 12 реплик транскрипта; последняя реплика помечается как вопрос;
+- `max_tokens=500`, температура `0.4`, ответ стримится в оверлей;
+- `⌘⇧A` при пустом вводе берёт последний вопрос из транскрипта;
+- без ключа LLM транскрипт и захват звука продолжают работать, UI показывает
+  `llm_key_missing` с подсказкой;
+- 401/403 дают `llm_auth_failed`, сетевые сбои — `llm_connect_failed`;
+- у Gemini flash/lite отключён thinking, иначе короткий ответ обрезается лимитом
+  `max_tokens`; внутренние reasoning-части не показываются;
+- новый `⌘⇧A` отменяет предыдущий ответ.
+
+Dev-хелперы для проверки без хоткея: `VOICER_AUTOSTART_ASK=<секунды>` и
+`VOICER_AUTOSTART_QUESTION=<текст>`.
+
 ## Хоткеи
 
 | Хоткей | Действие |
 |---|---|
-| `⌘⇧A` | Ответить на последний вопрос (сейчас — заглушка) |
+| `⌘⇧A` | Ответить на последний вопрос через LLM |
 | `⌘⇧L` | Старт/стоп захвата системного звука |
 | `⌘⇧H` | Показать/скрыть оверлей |
 
-## Проверки шагов 2–3
+## Проверки шагов 2–4
 
 - Хелпер отдаёт ровный поток PCM: 32000 байт/сек (16 kHz × mono × 2 байта).
 - `--probe`, `--list` и захват с тоном проверены вручную; пик сигнала совпадает с тоном.
@@ -171,6 +219,17 @@ VOICER_DEEPGRAM_LIVE=1 DEEPGRAM_API_KEY=... VOICER_STT_SAMPLE=./speech.wav \
 
 - E2E с настоящим ключом: `VOICER_AUTOSTART_LISTEN=1 ./scripts/run.sh` + `afplay speech.wav`
   → в логе `stt language="ru" model="nova-3"`, `stt connected` и русские реплики из системного звука.
+- LLM проверен без реального ключа: локальный fake OpenAI SSE-сервер
+  (`VOICER_LLM_BASE_URL=http://127.0.0.1:8787/v1`) получает prompt с транскриптом
+  и возвращает стриминговый ответ; в логе `answer ready (197 chars)`.
+- Без ключа LLM: `llm failed: llm_key_missing`, при этом захват и транскрипт работают.
+
+```bash
+go test ./internal/llm ./internal/prompt ./internal/services -race
+```
+
+- Тесты провайдеров поднимают `httptest` и проверяют SSE-разбор, заголовки авторизации,
+  параметры запроса, 401 и ошибки внутри стрима.
 - `wails3 build` и `wails3 package` проходят, `.app` подписан ad-hoc, хелпер лежит в
   `bin/voicer.app/Contents/MacOS/audiocap`.
 
@@ -188,7 +247,13 @@ voicer/
 │   ├── audio/source_darwin.go   # lifecycle Swift-хелпера, разрешение
 │   ├── stt/stream.go            # интерфейс Transcriber, события, ошибки
 │   ├── stt/deepgram.go          # Deepgram WebSocket, реконнект, keepalive
-│   └── services/app.go          # сессия, события, буфер транскрипта, заглушка LLM
+│   ├── llm/provider.go          # интерфейс Provider, Delta, коды ошибок
+│   ├── llm/openai.go            # OpenAI-совместимый SSE
+│   ├── llm/anthropic.go         # Anthropic Messages SSE
+│   ├── llm/gemini.go            # Gemini generateContent SSE
+│   ├── llm/factory.go           # выбор провайдера по env, дефолты
+│   ├── prompt/builder.go        # system/user промпт из контекста и транскрипта
+│   └── services/app.go          # сессия, события, транскрипт, стриминг ответа
 ├── native/audiocap/
 │   ├── main.swift               # ScreenCaptureKit → s16le в stdout
 │   └── build.sh                 # universal arm64 + x86_64
@@ -209,5 +274,5 @@ voicer/
 
 ## Следующий шаг
 
-Шаг 4: LLM-провайдеры (OpenAI-совместимый, Anthropic, Gemini) и ответ по `⌘⇧A`
-с учётом темы, навыков, промпта и последних реплик из буфера транскрипта.
+Шаг 5: сохранение контекста и пресетов, ключи в macOS Keychain, персистентность
+настроек между запусками.
