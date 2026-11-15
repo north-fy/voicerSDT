@@ -2,8 +2,8 @@
 
 > Личный AI-ассистент для технических собеседований: слышит системный звук, показывает транскрипт и подсказывает ответ по горячей клавише.
 >
-> **Статус:** MVP-0, шаг 1 из 6 выполнен: каркас Wails v3, оверлей, трей, глобальные хоткеи, content protection.
-> **Дата:** 2026-11-14
+> **Статус:** MVP-0, шаг 5 из 6 выполнен: каркас, оверлей/трей/хоткеи, захват звука, Deepgram, LLM-ответы, сохранение настроек, пресеты и ключи в macOS Keychain.
+> **Дата:** 2026-11-16
 > **Первый релиз:** macOS-first MVP-0. Кроссплатформенность (Windows) — следующий этап, архитектура готовится заранее.
 
 ---
@@ -33,7 +33,7 @@
 | Формат аудио | 16 kHz, mono, signed 16-bit LE | Единый контракт для STT и будущего Windows-бэкенда |
 | STT | Deepgram streaming (`nova-3`, multilingual) | Низкая задержка, endpointing, хороший ru/en |
 | LLM | OpenAI-совместимый API (OpenAI / OpenRouter / DeepSeek), Anthropic, Gemini | Один UI — любые модели; ключ пользователя |
-| Секреты | `go-keyring` → macOS Keychain (позже Windows Credential Manager) | Не хранить ключи в JSON |
+| Секреты | macOS Keychain через `/usr/bin/security` (позже Windows Credential Manager) | Не хранить ключи в JSON; ad-hoc пересборки не вызывают новых запросов доступа |
 | Настройки | JSON в `os.UserConfigDir()` | Просто; SQLite появится вместе с историей |
 | Хоткеи / трей | `app.GlobalShortcut`, встроенный трей Wails v3 | Carbon на macOS, `RegisterHotKey` на Windows — без своего cgo |
 | Невидимость | `ContentProtectionEnabled` | `NSWindowSharingNone` на macOS, `WDA_EXCLUDEFROMCAPTURE` на Windows |
@@ -162,7 +162,8 @@ idle ──Start──► listening ──Ask──► answering ──done/canc
 | `internal/stt` | Интерфейс `Stream`, Deepgram WS, реконнект, таймауты |
 | `internal/llm` | Интерфейс `Provider`, адаптеры провайдеров, SSE-стриминг, отмена |
 | `internal/prompt` | Сборка system/user-промпта, бюджеты токенов, защита от галлюцинаций |
-| `internal/config` | JSON-схема настроек, пресеты, миграции, keyring |
+| `internal/settings` | JSON-схема настроек, пресеты, дефолты, атомарная запись |
+| `internal/secrets` | `Store` для ключей: Keychain через `security`, memory-store для тестов |
 | `internal/services` | Wails-сервисы: Session, Settings; события в UI |
 | `native/audiocap` | Swift-хелпер SCK |
 | `frontend` | Оверлей, настройки, общие компоненты; никакой платформенной логики |
@@ -178,7 +179,7 @@ idle ──Start──► listening ──Ask──► answering ──done/canc
 | Окно — через Wails API | `ContentProtectionEnabled`, `AlwaysOnTop`, `HiddenOnTaskbar`, `GlobalShortcut`, трей |
 | Хоткеи в конфиге | `"CmdOrCtrl+Shift+A"` — Wails сам мапит Cmd/Ctrl |
 | Пути только через ОС | `os.UserConfigDir()`, `os.UserCacheDir()` |
-| Секреты через ОС | `go-keyring`: Keychain сейчас, Credential Manager потом |
+| Секреты через ОС | `internal/secrets.Store`: Keychain сейчас, Credential Manager потом |
 | UI не знает платформу | только сервисы и события |
 | Сборка раздельно | Taskfile/скрипты на darwin и windows; CI-матрица с заготовкой под windows |
 
@@ -213,9 +214,8 @@ voicer/
 ├── main.go                      # application.New, окна, трей, GlobalShortcut
 ├── internal/
 │   ├── services/
-│   │   ├── session.go           # start/stop, Ask, state machine
-│   │   ├── settings.go          # контекст, пресеты, ключи
-│   │   └── events.go            # transcript / answer:delta / state / error
+│   │   ├── app.go               # start/stop, Ask, state machine, события
+│   │   └── config.go            # настройки, пресеты, ключи для UI
 │   ├── audio/
 │   │   ├── source.go            # интерфейс + PCM-контракт
 │   │   └── source_darwin.go     # SCK-хелпер
@@ -229,23 +229,21 @@ voicer/
 │   │   └── gemini.go
 │   ├── prompt/
 │   │   └── builder.go
-│   └── config/
-│       ├── config.go
-│       └── keyring.go
+│   ├── settings/
+│   │   └── settings.go          # settings.json, дефолты, атомарная запись
+│   └── secrets/
+│       └── secrets.go           # Keychain Store + memory-store
 ├── native/audiocap/
 │   ├── main.swift
 │   └── build.sh                 # universal: arm64 + x86_64, lipo
 ├── frontend/
-│   └── src/
-│       ├── overlay/
-│       ├── settings/
-│       └── shared/
+│   └── src/                     # оверлей и настройки (App.tsx, styles.css)
 ├── build/                       # Info.plist (LSUIElement), иконки, подпись
 ├── PLAN.md
 └── README.md
 ```
 
-Примечание: структура реализована по мере прохождения шагов 0–2.
+Примечание: структура актуализирована по итогам шагов 0–5.
 
 ---
 
@@ -386,38 +384,44 @@ User-сообщение — нумерованный хвост транскри
 
 ### 9.6 Настройки
 
-Черновик JSON:
+Фактический формат (`~/Library/Application Support/Voicer/settings.json`, права `0600`,
+атомарная запись; каталог переопределяется `VOICER_CONFIG_DIR`):
 
 ```json
 {
   "version": 1,
   "context": {
     "topic": "Go backend, senior",
-    "skills": ["Go", "PostgreSQL", "Kubernetes", "gRPC"],
+    "skills": "Go, PostgreSQL, Kubernetes, gRPC",
     "customPrompt": "Отвечай как практикующий инженер, без воды.",
     "language": "ru",
     "style": "short"
   },
-  "presets": [],
-  "stt": {
-    "provider": "deepgram",
-    "model": "nova-3",
-    "language": "multi"
-  },
+  "presets": [
+    {
+      "id": "p123",
+      "name": "Go backend",
+      "context": {
+        "topic": "Go backend, senior",
+        "skills": "Go, PostgreSQL",
+        "customPrompt": "",
+        "language": "ru",
+        "style": "short"
+      }
+    }
+  ],
   "llm": {
-    "provider": "openrouter",
-    "baseUrl": "https://openrouter.ai/api/v1",
-    "model": "anthropic/claude-sonnet"
-  },
-  "hotkeys": {
-    "listen": "CmdOrCtrl+Shift+L",
-    "answer": "CmdOrCtrl+Shift+A",
-    "toggleOverlay": "CmdOrCtrl+Shift+H"
+    "provider": "gemini",
+    "baseUrl": "",
+    "model": "gemini-3.5-flash"
   }
 }
 ```
 
-Ключи в JSON **не хранятся**. Идентификаторы: `voicer/deepgram`, `voicer/llm/<provider>` в keyring.
+Ключи в JSON **не хранятся**: macOS Keychain, service `dev.north.voicer`, accounts
+`deepgram`, `openai`, `anthropic`, `gemini`. Чтение — Keychain → env; для LLM-настроек
+env `VOICER_LLM_*` важнее JSON. STT-параметры (`nova-3`, `ru`) и хоткеи в MVP-0 не
+персистятся: модель/язык переопределяются `VOICER_STT_*`.
 
 ### 9.7 События Go → UI
 
@@ -443,13 +447,13 @@ User-сообщение — нумерованный хвост транскри
 | 2 ✅ | Swift-хелпер, `audio.Source`, уровень, онбординг разрешения | Готово: PCM 16 kHz mono идёт в Go, level meter, баннер разрешения | 1.5 |
 | 3 ✅ | Deepgram, транскрипт, буфер реплик, реконнект | Готово: live-транскрипт в оверлее, partial/final, реконнект, онбординг ключа | 1 |
 | 4 ✅ | LLM-адаптеры, стриминг, prompt builder, отмена | Готово: OpenAI-совместимый/Anthropic/Gemini, контекстный промпт, стриминг по `⌘⇧A` | 1 |
-| 5 | Окно контекста, пресеты, Keychain, персистентность | Настройка под разные собеседования | 1 |
+| 5 ✅ | Окно контекста, пресеты, Keychain, персистентность | Готово: settings.json, пресеты, ключи в Keychain, выбор провайдера/модели | 1 |
 | 6 | Сборка universal, подпись, README, проверка на звонке | Готовый `.app` | 0.5–1 |
 | **Итого** | | | **~5–6 дней** |
 
 Порядок неслучаен: шаги 1–2 проверяют главные риски (невидимость и звук) до написания остального.
 
-Фактически шаги 0–3 выполнены 2026-11-14, шаг 4 — 2026-11-15. Проверено:
+Фактически шаги 0–3 выполнены 2026-11-14, шаг 4 — 2026-11-15, шаг 5 — 2026-11-16. Проверено:
 
 - `wails3 build` и `wails3 package` проходят, `.app` подписан ad-hoc;
 - процесс зарегистрирован как `UIElement` — иконки в Dock нет;
@@ -664,9 +668,8 @@ User-сообщение — нумерованный хвост транскри
 
 Замечания:
 
-- ключ Deepgram проверен вручную и хранится локально в `.env.local` (gitignored);
-  `scripts/run.sh` подхватывает файл и запускает приложение, `wails3 dev` — через
-  `./scripts/run.sh dev`; Keychain заменит `.env.local` на шаге 5;
+- ключ Deepgram проверен вручную; для dev он лежит в `.env.local` (gitignored), а в обычном
+  режиме ключ хранится в macOS Keychain и задаётся в настройках приложения;
 - Deepgram тарифицируется по секундам аудио; при простое захват всё равно отправляет тишину,
   пока включён режим «Слушать».
 
@@ -729,8 +732,8 @@ User-сообщение — нумерованный хвост транскри
 
 - реального ключа LLM в окружении нет, живой провайдер не проверялся; проверка шла
   против локального OpenAI-совместимого сервера;
-- ключ добавляется в `.env.local` (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY`),
-  Keychain появится на шаге 5.
+- ключ добавляется в `.env.local` (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY`)
+  или в Keychain через настройки приложения (шаг 5).
 
 Следующий шаг: сохранение контекста и пресетов, ключи в Keychain (шаг 5).
 
@@ -759,3 +762,40 @@ User-сообщение — нумерованный хвост транскри
 - бесплатный тариф Gemini периодически отвечает `429 RESOURCE_EXHAUSTED`; приложение
   показывает это как `llm_stream_failed`, захват и транскрипт продолжают работать;
 - если ключ был передан в чате/логах, его стоит перевыпустить.
+
+### 2026-11-16 — шаг 5
+
+Сделано:
+
+- `internal/settings`: JSON-документ (`version`, `context`, `presets`, `llm`), дефолты,
+  нормализация языка/формата, атомарная запись через временный файл с правами `0600`,
+  путь `~/Library/Application Support/Voicer/settings.json` (`VOICER_CONFIG_DIR` для тестов);
+- `internal/secrets`: интерфейс `Store`, Keychain через `/usr/bin/security`
+  (service `dev.north.voicer`, accounts `deepgram`/`openai`/`anthropic`/`gemini`),
+  in-memory store для тестов (`VOICER_KEYCHAIN_DISABLED=1`); выбран CLI, а не cgo,
+  чтобы ad-hoc пересборки не вызывали новых запросов доступа;
+- `internal/services/config.go`: `Settings`, `SaveSettings`, `SavePreset`, `DeletePreset`,
+  `SetKey`, `DeleteKey`, `KeysStatus`; валидация провайдера, обновление пресета по имени;
+- `Ask` использует сохранённые контекст, язык и формат; `LLMStatus` и `Ask` ходят за
+  ключами через Keychain с fallback на env; явные `VOICER_LLM_*` по-прежнему важнее JSON;
+- UI: сохранение профиля, выбор языка/формата, пресеты (сохранить/переключить/удалить),
+  выбор провайдера/модели/base URL, управление ключами Deepgram и LLM, индикаторы источника;
+- тесты: settings round-trip/права/повреждённый JSON, memory/Keychain store
+  (`VOICER_KEYCHAIN_TEST=1`), персистентность через перезапуск сервиса, пресеты,
+  приоритет Keychain над env, сохранённый контекст и язык в `Ask`;
+- `.gitignore`: шаблон `secrets/` сужен до `/secrets/`, иначе новый `internal/secrets`
+  не попадал бы в git.
+
+Проверено:
+
+- `gofmt -l main.go internal` — пусто; `go test ./... -race` проходит;
+- `npm run build` (`tsc` + `vite`), `wails3 package`,
+  `codesign --verify --deep --strict bin/voicer.app` проходят;
+- ключи Deepgram и Gemini добавлены в Keychain, приложение запущено без env-ключей:
+  `stt key source=keychain`, полный E2E системный звук → Deepgram → Gemini →
+  `answer ready (140 chars)`;
+- сохранённый `settings.json` с пресетом загружается при старте
+  (`presets=1 provider="gemini"`), ручной вопрос отвечен сохранённой моделью
+  (`answer ready (233 chars)`).
+
+Следующий шаг: universal-сборка, стабильная подпись и проверка на реальном звонке (шаг 6).

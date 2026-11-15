@@ -8,9 +8,15 @@ export {
 
 export type {
     AskInput,
+    ContextPayload,
     ErrorPayload,
     FinalPayload,
+    KeyStatus,
+    KeysStatusPayload,
     LLMStatusPayload,
     PartialPayload,
-    STTStatusPayload
+    PresetPayload,
+    STTStatusPayload,
+    SettingsInput,
+    SettingsPayload
 } from "./models.js";

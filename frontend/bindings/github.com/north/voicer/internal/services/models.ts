@@ -3,13 +3,26 @@
 
 /**
  * AskInput carries the candidate profile and an optional manual question.
- * Empty profile fields fall back to prompt defaults.
+ * Empty profile fields fall back to the persisted settings.
  */
 export interface AskInput {
     "topic"?: string;
     "skills"?: string;
     "prompt"?: string;
+    "language"?: string;
+    "style"?: string;
     "question"?: string;
+}
+
+/**
+ * ContextPayload is the candidate profile exchanged with the UI.
+ */
+export interface ContextPayload {
+    "topic": string;
+    "skills": string;
+    "prompt": string;
+    "language": string;
+    "style": string;
 }
 
 /**
@@ -36,6 +49,28 @@ export interface FinalPayload {
 }
 
 /**
+ * KeyStatus describes one stored API key.
+ */
+export interface KeyStatus {
+    "present": boolean;
+
+    /**
+     * keychain | env
+     */
+    "source"?: string;
+}
+
+/**
+ * KeysStatusPayload reports which provider keys Voicer can see.
+ */
+export interface KeysStatusPayload {
+    "deepgram": KeyStatus;
+    "openai": KeyStatus;
+    "anthropic": KeyStatus;
+    "gemini": KeyStatus;
+}
+
+/**
  * LLMStatusPayload describes the configured answer provider.
  */
 export interface LLMStatusPayload {
@@ -53,9 +88,39 @@ export interface PartialPayload {
 }
 
 /**
+ * PresetPayload is a named candidate profile.
+ */
+export interface PresetPayload {
+    "id": string;
+    "name": string;
+    "context": ContextPayload;
+}
+
+/**
  * STTStatusPayload describes the transcription connection state.
  */
 export interface STTStatusPayload {
     "state": string;
     "message"?: string;
+}
+
+/**
+ * SettingsInput is the editable part of the settings document.
+ */
+export interface SettingsInput {
+    "context": ContextPayload;
+    "provider": string;
+    "model": string;
+    "baseUrl": string;
+}
+
+/**
+ * SettingsPayload is the full settings document returned to the UI.
+ */
+export interface SettingsPayload {
+    "context": ContextPayload;
+    "presets": PresetPayload[] | null;
+    "provider": string;
+    "model": string;
+    "baseUrl": string;
 }

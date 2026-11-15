@@ -41,10 +41,25 @@ export function CaptureActive(): $CancellablePromise<boolean> {
 }
 
 /**
- * DeepgramKeyPresent reports whether DEEPGRAM_API_KEY is visible to the app.
+ * DeepgramKeyPresent reports whether a Deepgram key is available from the
+ * Keychain or the environment.
  */
 export function DeepgramKeyPresent(): $CancellablePromise<boolean> {
     return $Call.ByID(2719525950);
+}
+
+/**
+ * DeleteKey removes an API key from the Keychain.
+ */
+export function DeleteKey(name: string): $CancellablePromise<void> {
+    return $Call.ByID(950099049, name);
+}
+
+/**
+ * DeletePreset removes a preset by id.
+ */
+export function DeletePreset(id: string): $CancellablePromise<$models.SettingsPayload> {
+    return $Call.ByID(1661554233, id);
 }
 
 /**
@@ -55,7 +70,14 @@ export function Interim(): $CancellablePromise<string> {
 }
 
 /**
- * LLMStatus reports the configured provider for the settings UI.
+ * KeysStatus reports which keys are available and where they come from.
+ */
+export function KeysStatus(): $CancellablePromise<$models.KeysStatusPayload> {
+    return $Call.ByID(897019167);
+}
+
+/**
+ * LLMStatus reports the resolved provider for the settings UI.
  */
 export function LLMStatus(): $CancellablePromise<$models.LLMStatusPayload> {
     return $Call.ByID(2210561090);
@@ -92,6 +114,20 @@ export function STTStatus(): $CancellablePromise<$models.STTStatusPayload> {
 }
 
 /**
+ * SavePreset creates a preset, replacing one with the same name.
+ */
+export function SavePreset(name: string, ctx: $models.ContextPayload): $CancellablePromise<$models.SettingsPayload> {
+    return $Call.ByID(3302058239, name, ctx);
+}
+
+/**
+ * SaveSettings validates and persists the editable settings.
+ */
+export function SaveSettings(input: $models.SettingsInput): $CancellablePromise<$models.SettingsPayload> {
+    return $Call.ByID(2444378013, input);
+}
+
+/**
  * ScreenRecordingGranted reports the current Screen Recording permission.
  */
 export function ScreenRecordingGranted(): $CancellablePromise<boolean> {
@@ -103,6 +139,21 @@ export function ScreenRecordingGranted(): $CancellablePromise<boolean> {
  */
 export function SetExpanded(expanded: boolean): $CancellablePromise<void> {
     return $Call.ByID(2454041954, expanded);
+}
+
+/**
+ * SetKey stores an API key in the Keychain. An empty value deletes it.
+ * name is one of deepgram, openai, anthropic, gemini.
+ */
+export function SetKey(name: string, value: string): $CancellablePromise<void> {
+    return $Call.ByID(2715674786, name, value);
+}
+
+/**
+ * Settings returns the persisted profile and provider preferences.
+ */
+export function Settings(): $CancellablePromise<$models.SettingsPayload> {
+    return $Call.ByID(2143840976);
 }
 
 /**

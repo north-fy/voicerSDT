@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,19 @@ import (
 	"github.com/north/voicer/internal/llm"
 	"github.com/north/voicer/internal/stt"
 )
+
+// TestMain keeps unit tests away from the real profile and Keychain.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "voicer-settings-*")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("VOICER_CONFIG_DIR", dir)
+	os.Setenv("VOICER_KEYCHAIN_DISABLED", "1")
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
 
 type fakeTranscriber struct {
 	writes int

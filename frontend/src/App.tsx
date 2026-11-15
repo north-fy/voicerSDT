@@ -4,9 +4,12 @@ import {AppService} from '../bindings/github.com/north/voicer/internal/services'
 import type {
   ErrorPayload,
   FinalPayload,
+  KeysStatusPayload,
   LLMStatusPayload,
   PartialPayload,
+  PresetPayload,
   STTStatusPayload,
+  SettingsPayload,
 } from '../bindings/github.com/north/voicer/internal/services'
 import {
   AnswerDelta,
@@ -59,11 +62,11 @@ function errorText(payload: ErrorPayload): string {
     case 'stt_key_missing':
       return 'Ключ Deepgram не задан. Захват звука работает, но речь не распознаётся.'
     case 'stt_auth_failed':
-      return 'Deepgram отклонил ключ. Проверь DEEPGRAM_API_KEY и перезапусти приложение.'
+      return 'Deepgram отклонил ключ. Проверь его в настройках Voicer и перезапусти приложение.'
     case 'llm_key_missing':
       return 'Ключ LLM не задан. Транскрипт работает, но ответить пока некому.'
     case 'llm_auth_failed':
-      return 'Провайдер LLM отклонил ключ. Проверь ключ и перезапусти Voicer.'
+      return 'Провайдер LLM отклонил ключ. Проверь его в настройках Voicer и перезапусти приложение.'
     default:
       return payload.message
   }
@@ -75,10 +78,10 @@ function errorHint(payload: ErrorPayload): string | null {
       return 'System Settings → Privacy & Security → Screen & System Audio Recording.'
     case 'stt_key_missing':
     case 'stt_auth_failed':
-      return 'export DEEPGRAM_API_KEY=… и запусти Voicer из терминала: приложение из Finder не видит переменные оболочки.'
+      return 'Открой настройки Voicer → Deepgram и сохрани ключ. Переменная DEEPGRAM_API_KEY тоже работает.'
     case 'llm_key_missing':
     case 'llm_auth_failed':
-      return 'Добавь OPENAI_API_KEY, ANTHROPIC_API_KEY или GEMINI_API_KEY в .env.local и перезапусти Voicer.'
+      return 'Открой настройки Voicer → LLM и сохрани ключ провайдера. .env.local тоже работает.'
     default:
       return null
   }
@@ -119,13 +122,56 @@ function App() {
   const [sttMessage, setSttMessage] = useState('')
   const [deepgramKey, setDeepgramKey] = useState<boolean | null>(null)
   const [llmStatus, setLlmStatus] = useState<LLMStatusPayload | null>(null)
+  const [keysStatus, setKeysStatus] = useState<KeysStatusPayload | null>(null)
 
-  // Context fields are local-only for now; persistence lands in step 5.
+  // Persisted profile, presets and provider preference.
   const [topic, setTopic] = useState('Go backend, senior')
   const [skills, setSkills] = useState('Go, PostgreSQL, Kubernetes, gRPC')
   const [prompt, setPrompt] = useState('Отвечай как практикующий инженер, кратко и по делу.')
+  const [language, setLanguage] = useState('ru')
+  const [style, setStyle] = useState('кратко, структурированно, готовыми к произнесению фразами')
+  const [provider, setProvider] = useState('')
+  const [model, setModel] = useState('')
+  const [baseUrl, setBaseUrl] = useState('')
+  const [presets, setPresets] = useState<PresetPayload[]>([])
+  const [selectedPreset, setSelectedPreset] = useState('')
+  const [presetName, setPresetName] = useState('')
+
+  // Key management and settings feedback.
+  const [deepgramDraft, setDeepgramDraft] = useState('')
+  const [llmDraft, setLlmDraft] = useState('')
+  const [keyBusy, setKeyBusy] = useState('')
+  const [keyMessage, setKeyMessage] = useState('')
+  const [settingsSaved, setSettingsSaved] = useState(false)
+  const [settingsError, setSettingsError] = useState<string | null>(null)
 
   const scrollRef = useRef<HTMLDivElement | null>(null)
+
+  const applySettings = (cfg: SettingsPayload) => {
+    setTopic(cfg.context?.topic ?? '')
+    setSkills(cfg.context?.skills ?? '')
+    setPrompt(cfg.context?.prompt ?? '')
+    setLanguage(cfg.context?.language || 'ru')
+    setStyle(cfg.context?.style ?? '')
+    setProvider(cfg.provider ?? '')
+    setModel(cfg.model ?? '')
+    setBaseUrl(cfg.baseUrl ?? '')
+    setPresets(cfg.presets ?? [])
+  }
+
+  const loadSettings = () => {
+    void AppService.Settings().then(applySettings).catch(() => undefined)
+  }
+
+  const refreshKeys = () => {
+    void AppService.KeysStatus().then(setKeysStatus)
+  }
+
+  const refreshAllKeys = () => {
+    refreshKeys()
+    refreshSTT()
+    refreshLLM()
+  }
 
   const refreshPermission = () => {
     void AppService.ScreenRecordingGranted().then((granted) => {
@@ -182,6 +228,8 @@ function App() {
       void AppService.SetExpanded(true)
       if (event.data === 'settings') {
         setView('settings')
+        loadSettings()
+        refreshKeys()
       }
       refreshPermission()
     })
@@ -233,8 +281,10 @@ function App() {
     })
     void AppService.SetExpanded(true)
     refreshPermission()
+    loadSettings()
     refreshSTT()
     refreshLLM()
+    refreshKeys()
 
     return () => {
       offState()
@@ -321,11 +371,117 @@ function App() {
     }
   }
 
+  const saveSettings = async () => {
+    setSettingsError(null)
+    try {
+      const cfg = await AppService.SaveSettings({
+        context: {topic, skills, prompt, language, style},
+        provider,
+        model,
+        baseUrl,
+      })
+      applySettings(cfg)
+      setSettingsSaved(true)
+      refreshLLM()
+      window.setTimeout(() => setSettingsSaved(false), 1800)
+    } catch (error) {
+      setSettingsError(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  const applyPreset = (id: string) => {
+    setSelectedPreset(id)
+    const preset = presets.find((item) => item.id === id)
+    if (!preset) {
+      return
+    }
+    setTopic(preset.context.topic)
+    setSkills(preset.context.skills)
+    setPrompt(preset.context.prompt)
+    setLanguage(preset.context.language || 'ru')
+    setStyle(preset.context.style)
+    setSettingsSaved(false)
+  }
+
+  const savePreset = async () => {
+    const name = presetName.trim()
+    if (!name) {
+      return
+    }
+    setSettingsError(null)
+    try {
+      const cfg = await AppService.SavePreset(name, {topic, skills, prompt, language, style})
+      applySettings(cfg)
+      const created = (cfg.presets ?? []).find(
+        (item) => item.name.toLowerCase() === name.toLowerCase(),
+      )
+      if (created) {
+        setSelectedPreset(created.id)
+      }
+      setPresetName('')
+      setKeyMessage(`Пресет «${name}» сохранён`)
+    } catch (error) {
+      setSettingsError(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  const deletePreset = async () => {
+    if (!selectedPreset) {
+      return
+    }
+    setSettingsError(null)
+    try {
+      const cfg = await AppService.DeletePreset(selectedPreset)
+      applySettings(cfg)
+      setSelectedPreset('')
+      setKeyMessage('Пресет удалён')
+    } catch (error) {
+      setSettingsError(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  const saveKey = async (name: string) => {
+    const value = (name === 'deepgram' ? deepgramDraft : llmDraft).trim()
+    if (!value) {
+      return
+    }
+    setKeyBusy(name)
+    setSettingsError(null)
+    try {
+      await AppService.SetKey(name, value)
+      if (name === 'deepgram') {
+        setDeepgramDraft('')
+      } else {
+        setLlmDraft('')
+      }
+      setKeyMessage('Ключ сохранён в macOS Keychain')
+      refreshAllKeys()
+    } catch (error) {
+      setSettingsError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setKeyBusy('')
+    }
+  }
+
+  const deleteKey = async (name: string) => {
+    setKeyBusy(name)
+    setSettingsError(null)
+    try {
+      await AppService.DeleteKey(name)
+      setKeyMessage('Ключ удалён')
+      refreshAllKeys()
+    } catch (error) {
+      setSettingsError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setKeyBusy('')
+    }
+  }
+
   const ask = () => {
     const question = input.trim()
     setInput('')
     setView('assistant')
-    void AppService.Ask({topic, skills, prompt, question})
+    void AppService.Ask({topic, skills, prompt, language, style, question})
   }
 
   const cancel = () => {
@@ -342,6 +498,25 @@ function App() {
     : sessionState === 'listening'
       ? 'Слушаю'
       : 'Готов'
+
+  const keySourceText = (status?: { present: boolean; source?: string }) => {
+    if (!status) {
+      return 'проверка…'
+    }
+    if (!status.present) {
+      return 'нет ключа'
+    }
+    return status.source === 'keychain' ? 'macOS Keychain' : 'переменная окружения'
+  }
+
+  const selectedKeyStatus =
+    provider === 'openai'
+      ? keysStatus?.openai
+      : provider === 'anthropic'
+        ? keysStatus?.anthropic
+        : provider === 'gemini'
+          ? keysStatus?.gemini
+          : undefined
 
   if (!expanded) {
     return (
@@ -452,7 +627,7 @@ function App() {
                   </p>
                   <p className="hint">
                     {deepgramKey === false
-                      ? 'Добавь DEEPGRAM_API_KEY в окружение и перезапусти приложение из терминала.'
+                      ? 'Открой настройки Voicer и добавь ключ Deepgram.'
                       : captureActive
                         ? sttMessage && sttState === 'error'
                           ? sttMessage
@@ -565,14 +740,217 @@ function App() {
             <label>
               Промпт
               <textarea
-                rows={4}
+                rows={3}
                 value={prompt}
                 onChange={(event) => setPrompt(event.target.value)}
               />
             </label>
+            <div className="settings-grid">
+              <label>
+                Язык ответа
+                <select value={language} onChange={(event) => setLanguage(event.target.value)}>
+                  <option value="ru">Русский</option>
+                  <option value="en">English</option>
+                </select>
+              </label>
+              <label>
+                Формат
+                <input value={style} onChange={(event) => setStyle(event.target.value)}/>
+              </label>
+            </div>
+
+            <h2>Пресеты</h2>
+            <div className="preset-row">
+              <select
+                value={selectedPreset}
+                onChange={(event) => applyPreset(event.target.value)}
+              >
+                <option value="">— выбери пресет —</option>
+                {presets.map((preset) => (
+                  <option key={preset.id} value={preset.id}>{preset.name}</option>
+                ))}
+              </select>
+              <button
+                className="ghost-btn"
+                onClick={deletePreset}
+                disabled={!selectedPreset}
+              >
+                Удалить
+              </button>
+            </div>
+            <div className="preset-row">
+              <input
+                placeholder="Название нового пресета"
+                value={presetName}
+                onChange={(event) => setPresetName(event.target.value)}
+              />
+              <button
+                className="ghost-btn"
+                onClick={savePreset}
+                disabled={!presetName.trim()}
+              >
+                Сохранить пресет
+              </button>
+            </div>
+
+            <div className="settings-save">
+              <button className="primary-btn" onClick={saveSettings}>
+                Сохранить настройки
+              </button>
+              {settingsSaved && <span className="saved-note">Сохранено</span>}
+            </div>
             <p className="settings-note">
-              Поля пока локальные: сохранение, пресеты и Keychain появятся на шаге 5.
+              Профиль хранится в ~/Library/Application Support/Voicer/settings.json, ключи — в macOS Keychain.
             </p>
+            {settingsError && <p className="settings-error">{settingsError}</p>}
+
+            <h2>LLM</h2>
+            <label>
+              Провайдер
+              <select value={provider} onChange={(event) => setProvider(event.target.value)}>
+                <option value="">авто — по найденному ключу</option>
+                <option value="openai">OpenAI / совместимый</option>
+                <option value="anthropic">Anthropic</option>
+                <option value="gemini">Gemini</option>
+              </select>
+            </label>
+            <div className="settings-grid">
+              <label>
+                Модель
+                <input
+                  placeholder="по умолчанию"
+                  value={model}
+                  onChange={(event) => setModel(event.target.value)}
+                />
+              </label>
+              <label>
+                Base URL
+                <input
+                  placeholder="по умолчанию"
+                  value={baseUrl}
+                  onChange={(event) => setBaseUrl(event.target.value)}
+                />
+              </label>
+            </div>
+
+            <section className="permission-card">
+              <div className="permission-head">
+                <span className={`status-dot ${llmStatus?.keyPresent ? 'is-live' : ''}`}/>
+                <span className="permission-title">Ключ LLM</span>
+                <span
+                  className={`permission-state ${
+                    llmStatus?.keyPresent ? 'is-granted' : llmStatus ? 'is-denied' : ''
+                  }`}
+                >
+                  {llmStatus === null
+                    ? 'проверка…'
+                    : llmStatus.keyPresent
+                      ? 'ключ найден'
+                      : 'нет ключа'}
+                </span>
+              </div>
+              {provider ? (
+                <>
+                  <p className="settings-note">
+                    {provider}: {keySourceText(selectedKeyStatus)}
+                  </p>
+                  <div className="key-row">
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      placeholder={`Ключ ${provider}`}
+                      value={llmDraft}
+                      onChange={(event) => setLlmDraft(event.target.value)}
+                    />
+                    <button
+                      className="ghost-btn"
+                      onClick={() => saveKey(provider)}
+                      disabled={keyBusy !== '' || !llmDraft.trim()}
+                    >
+                      Сохранить
+                    </button>
+                    <button
+                      className="ghost-btn"
+                      onClick={() => deleteKey(provider)}
+                      disabled={keyBusy !== '' || !selectedKeyStatus?.present}
+                    >
+                      Удалить
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <p className="settings-note">
+                  {llmStatus?.keyPresent
+                    ? `Автовыбор: ${llmStatus.provider || 'openai'} / ${
+                        llmStatus.model || 'модель по умолчанию'
+                      }. Выбери провайдера, чтобы сохранить ключ вручную.`
+                    : llmStatus?.message ||
+                      'Ключ не найден. Выбери провайдера и сохрани ключ в Keychain.'}
+                </p>
+              )}
+              <p className="settings-note">
+                Для Gemini flash/lite thinking отключён, иначе короткий ответ обрезается.
+              </p>
+            </section>
+
+            <h2>Deepgram</h2>
+            <section className="permission-card">
+              <div className="permission-head">
+                <span className={`status-dot ${deepgramKey ? 'is-live' : ''}`}/>
+                <span className="permission-title">Ключ STT</span>
+                <span
+                  className={`permission-state ${
+                    deepgramKey ? 'is-granted' : deepgramKey === false ? 'is-denied' : ''
+                  }`}
+                >
+                  {deepgramKey === null
+                    ? 'проверка…'
+                    : deepgramKey
+                      ? 'ключ найден'
+                      : 'нет ключа'}
+                </span>
+              </div>
+              <p className="settings-note">
+                Источник: {keySourceText(keysStatus?.deepgram)}
+              </p>
+              <div className="key-row">
+                <input
+                  type="password"
+                  autoComplete="off"
+                  placeholder="Ключ Deepgram"
+                  value={deepgramDraft}
+                  onChange={(event) => setDeepgramDraft(event.target.value)}
+                />
+                <button
+                  className="ghost-btn"
+                  onClick={() => saveKey('deepgram')}
+                  disabled={keyBusy !== '' || !deepgramDraft.trim()}
+                >
+                  Сохранить
+                </button>
+                <button
+                  className="ghost-btn"
+                  onClick={() => deleteKey('deepgram')}
+                  disabled={keyBusy !== '' || !keysStatus?.deepgram?.present}
+                >
+                  Удалить
+                </button>
+                <button className="ghost-btn" onClick={refreshSTT}>
+                  Проверить
+                </button>
+              </div>
+              <p className="settings-note">
+                {sttState && sttState !== 'stopped'
+                  ? `Статус: ${sttStateLabels[sttState] ?? sttState}${
+                      sttMessage ? ` — ${sttMessage}` : ''
+                    }`
+                  : 'Ключ хранится в Keychain. Переменная DEEPGRAM_API_KEY тоже работает.'}
+              </p>
+            </section>
+
+            {keyMessage && <p className="settings-note">{keyMessage}</p>}
+
+            <h2>Доступ к звуку</h2>
             <section className="permission-card">
               <div className="permission-head">
                 <span className={`status-dot ${permission === 'granted' ? 'is-live' : ''}`}/>
@@ -600,69 +978,7 @@ function App() {
                 После выдачи доступа перезапусти Voicer: macOS применяет разрешение не сразу.
               </p>
             </section>
-            <section className="permission-card">
-              <div className="permission-head">
-                <span className={`status-dot ${deepgramKey ? 'is-live' : ''}`}/>
-                <span className="permission-title">Deepgram STT</span>
-                <span
-                  className={`permission-state ${
-                    deepgramKey ? 'is-granted' : deepgramKey === false ? 'is-denied' : ''
-                  }`}
-                >
-                  {deepgramKey === null
-                    ? 'проверка…'
-                    : deepgramKey
-                      ? 'ключ найден'
-                      : 'нет ключа'}
-                </span>
-              </div>
-              <div className="permission-actions">
-                <button className="ghost-btn" onClick={refreshSTT}>
-                  Проверить
-                </button>
-              </div>
-              <p className="settings-note">
-                {sttState && sttState !== 'stopped'
-                  ? `Статус: ${sttStateLabels[sttState] ?? sttState}${
-                      sttMessage ? ` — ${sttMessage}` : ''
-                    }`
-                  : 'Ключ читается из DEEPGRAM_API_KEY. Хранение в Keychain появится на шаге 5.'}
-              </p>
-            </section>
-            <section className="permission-card">
-              <div className="permission-head">
-                <span className={`status-dot ${llmStatus?.keyPresent ? 'is-live' : ''}`}/>
-                <span className="permission-title">LLM</span>
-                <span
-                  className={`permission-state ${
-                    llmStatus?.keyPresent
-                      ? 'is-granted'
-                      : llmStatus
-                        ? 'is-denied'
-                        : ''
-                  }`}
-                >
-                  {llmStatus === null
-                    ? 'проверка…'
-                    : llmStatus.keyPresent
-                      ? 'ключ найден'
-                      : 'нет ключа'}
-                </span>
-              </div>
-              <div className="permission-actions">
-                <button className="ghost-btn" onClick={refreshLLM}>
-                  Проверить
-                </button>
-              </div>
-              <p className="settings-note">
-                {llmStatus?.keyPresent
-                  ? `Провайдер: ${llmStatus.provider || 'openai'}, модель: ${
-                      llmStatus.model || 'по умолчанию'
-                    }. Ключ читается из OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY.`
-                  : llmStatus?.message ||
-                    'Добавь ключ провайдера в .env.local и перезапусти Voicer.'}
-              </p>
-            </section>
+
             <button className="primary-btn" onClick={() => setView('assistant')}>
               Назад
             </button>
