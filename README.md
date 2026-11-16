@@ -2,7 +2,7 @@
 
 Личный AI-ассистент для технических собеседований: слушает системный звук, показывает live-транскрипт и подсказывает ответ по горячей клавише.
 
-> **Статус:** MVP-0, шаг 5 из 6 выполнен. Работают оверлей, трей, хоткеи, content protection, захват системного звука, live-транскрипт через Deepgram, ответ LLM по хоткею, сохранение контекста и пресетов, ключи в macOS Keychain.
+> **Статус:** MVP-0, шаг 6 из 6 выполнен: universal-сборка (arm64 + x86_64), стабильная самоподписанная подпись для TCC, документация. Осталась ручная проверка видимости на реальном звонке.
 >
 > Платформа: macOS. Архитектура готова к будущему Windows-порту.
 >
@@ -29,11 +29,14 @@
 - Пресеты контекста: сохранение, переключение и удаление профилей под разные собеседования.
 - Ключи Deepgram и LLM хранятся в macOS Keychain; переменные окружения остаются как fallback.
 - Выбор LLM-провайдера, модели и base URL в настройках с сохранением в JSON.
+- Universal-сборка: один `.app` для Apple Silicon и Intel.
+- Стабильная самоподписанная подпись: разрешение Screen Recording не сбрасывается при пересборках.
 
 ## Чего ещё нет
 
-- Стабильной подписи и universal-сборки (шаг 6).
+- Нотаризации Apple и DMG-установщика (после MVP-0).
 - Скриншотов, истории, мок-интервью.
+- Автоматической проверки видимости на реальном звонке — нужен ручной тест в Zoom/Meet.
 
 ## Требования
 
@@ -53,6 +56,7 @@ export PATH="$HOME/go/bin:/opt/homebrew/bin:$PATH"
 npm install --prefix frontend
 wails3 build          # бинарник + bin/audiocap
 wails3 package        # .app: bin/voicer.app (хелпер копируется внутрь)
+wails3 task package:universal   # universal .app (arm64 + x86_64)
 
 # ключи добавляются в настройках приложения (macOS Keychain)
 ./scripts/run.sh      # или: task run:env
@@ -86,6 +90,41 @@ VOICER_AUTOSTART_LISTEN=1 ./scripts/run.sh dev
 Выход — через меню в tray (иконка Voicer в menu bar) → «Выход». В dev-режиме можно
 остановить процесс из терминала: хелпер завершится вместе с приложением.
 
+## Universal-сборка и стабильная подпись
+
+`wails3 task package:universal` собирает `bin/voicer.app` под arm64 и x86_64. Задача
+`package` собирает только текущую архитектуру — для релиза используй universal.
+
+Одноразовая настройка самоподписанного сертификата:
+
+```bash
+./scripts/signing/setup.sh
+```
+
+Скрипт создаёт отдельный keychain `~/Library/Keychains/voicer-signing.keychain-db`
+с сертификатом `Voicer Self-Signed`, добавляет его в user search list и доверяет
+сертификату подпись кода. Пароль keychain генерируется случайно и лежит рядом в
+`voicer-signing.password` с правами `0600` (вне репозитория). Логин-keychain и его
+пароль не используются.
+
+После этого `wails3 package` и `wails3 task package:universal` подписывают хелпер и
+приложение автоматически. Проверить:
+
+```bash
+codesign --verify --deep --strict bin/voicer.app
+codesign -d -r- bin/voicer.app     # designated requirement привязан к сертификату
+lipo -archs bin/voicer.app/Contents/MacOS/voicer
+```
+
+Почему это важно: у ad-hoc подписи designated requirement меняется при каждой сборке,
+и macOS заново спрашивает Screen Recording. У сертификата требование стабильно
+(`identifier + certificate leaf`), поэтому разрешение сохраняется между пересборками.
+При переходе с ad-hoc на сертификат разрешение нужно выдать **один раз** заново.
+
+Без сертификата сборка не падает: `scripts/signing/sign.sh` откатывается на ad-hoc
+и печатает подсказку. Переопределения: `VOICER_SIGN_IDENTITY`, `VOICER_SIGN_KEYCHAIN`,
+`VOICER_SIGN_PASSWORD_FILE`. Нотаризация Apple и DMG в MVP-0 не делаются.
+
 ## Разрешение Screen Recording
 
 При первом запуске нажми «Слушать»: macOS покажет запрос на запись экрана и системного
@@ -95,9 +134,10 @@ VOICER_AUTOSTART_LISTEN=1 ./scripts/run.sh dev
 2. System Settings → Privacy & Security → **Screen & System Audio Recording** → включи Voicer.
 3. Перезапусти приложение: macOS применяет разрешение не сразу.
 
-Важно: при ad-hoc подписи каждый пересобранный бинарник может выглядеть для TCC как новое
-приложение, и macOS попросит разрешение снова. Это ожидаемо до перехода на стабильную
-подпись (шаг 6).
+Важно: подпись должна быть стабильной. Если собрать `.app` без сертификата (ad-hoc),
+каждый пересобранный бинарник может выглядеть для TCC как новое приложение, и macOS
+попросит разрешение снова. Для обычной работы используй `./scripts/signing/setup.sh`:
+после одноразовой выдачи разрешения пересборки его не сбрасывают.
 
 ## Ключ Deepgram
 
@@ -207,7 +247,7 @@ Dev-хелперы для проверки без хоткея: `VOICER_AUTOSTAR
 | `⌘⇧L` | Старт/стоп захвата системного звука |
 | `⌘⇧H` | Показать/скрыть оверлей |
 
-## Проверки шагов 2–5
+## Проверки шагов 2–6
 
 - Хелпер отдаёт ровный поток PCM: 32000 байт/сек (16 kHz × mono × 2 байта).
 - `--probe`, `--list` и захват с тоном проверены вручную; пик сигнала совпадает с тоном.
@@ -255,8 +295,8 @@ go test ./internal/llm ./internal/prompt ./internal/services -race
 
 - Тесты провайдеров поднимают `httptest` и проверяют SSE-разбор, заголовки авторизации,
   параметры запроса, 401 и ошибки внутри стрима.
-- `wails3 build` и `wails3 package` проходят, `.app` подписан ad-hoc, хелпер лежит в
-  `bin/voicer.app/Contents/MacOS/audiocap`.
+- `wails3 build` и `wails3 package` проходят; universal-сборка:
+  `wails3 task package:universal`; хелпер лежит в `bin/voicer.app/Contents/MacOS/audiocap`.
 
 Шаг 5 проверен на упакованном приложении:
 
@@ -270,9 +310,39 @@ go test ./internal/llm ./internal/prompt ./internal/services -race
   приоритет Keychain/env, сохранённый контекст и язык в `Ask`;
 - Keychain round-trip тест: `VOICER_KEYCHAIN_TEST=1 go test ./internal/secrets -run TestKeychainRoundTrip -v`.
 
-Проверить content protection вручную: расшарить экран в Zoom/Meet и убедиться, что
-оверлей не виден. На некоторых методах захвата macOS поведение может отличаться —
-это best-effort, см. раздел рисков в [PLAN.md](PLAN.md).
+Шаг 6 проверен:
+
+- `wails3 task package:universal` собирает `bin/voicer.app`, у приложения и хелпера
+  `lipo -archs` показывает `x86_64 arm64`;
+- `codesign --verify --deep --strict bin/voicer.app` проходит;
+- designated requirement привязан к сертификату и не меняется между пересборками:
+  `identifier "dev.north.voicer" and certificate leaf = H"…"`;
+- после пересборки universal-приложения захват звука и Deepgram работают без повторной
+  выдачи разрешения (при первом переходе с ad-hoc разрешение выдаётся один раз);
+- автоматическая проверка оверлея на запущенном приложении:
+
+```bash
+./scripts/check-overlay.sh
+# owner=Voicer layer=3 sharing=0 bounds={ Height = 560; Width = 380; ... }
+```
+
+- `scripts/check-overlay.sh` завершается ошибкой, если окно не floating или попадает
+  в захват экрана (`sharing != 0`).
+
+## Проверка на реальном звонке
+
+Автоматическая проверка подтверждает layer и `sharing=0`, но не заменяет звонок.
+Ручной чек-лист:
+
+1. Запусти Voicer из `bin/voicer.app` и выдай Screen Recording.
+2. Начни тестовый звонок в Zoom/Meet/Teams, включи шаринг экрана.
+3. Убедись, что оверлей виден тебе, но **не виден** в превью шаринга и собеседнику.
+4. Включи «Слушать»: в логе должны идти `audio flowing`, `stt connected`, реплики собеседника.
+5. Нажми `⌘⇧A`: ответ должен стримиться в оверлей с учётом сохранённого контекста.
+6. Проверь `⌘⇧L` (старт/стоп) и `⌘⇧H` (скрыть/показать) во время звонка.
+
+Если на конкретном способе шаринга оверлей всё же виден, это ограничение macOS —
+запиши приложение и метод захвата в issue, см. раздел рисков в [PLAN.md](PLAN.md).
 
 ## Структура
 
@@ -299,6 +369,11 @@ voicer/
 │   └── build.sh                 # universal arm64 + x86_64
 ├── frontend/src/                # React-оверлей
 ├── frontend/bindings/           # сгенерированные Wails-биндинги
+├── scripts/
+│   ├── run.sh                   # запуск с .env.local
+│   ├── check-overlay.sh         # проверка layer/sharing у запущенного окна
+│   ├── window-info.swift        # дамп on-screen окон Voicer
+│   └── signing/                 # сертификат, keychain и подпись .app
 ├── tools/trayicon/              # генератор menu bar иконки
 ├── build/                       # Info.plist, иконки, Taskfile
 ├── PLAN.md
@@ -314,5 +389,5 @@ voicer/
 
 ## Следующий шаг
 
-Шаг 6: universal-сборка, стабильная подпись (самоподписанный сертификат для TCC),
-финальная документация и проверка на реальном звонке.
+MVP-0 готов: осталась ручная проверка на реальном звонке по чек-листу выше. Дальше —
+roadmap после MVP-0 из [PLAN.md](PLAN.md): Windows-порт, скриншоты, история, TTS.

@@ -29,6 +29,7 @@ build/android/gen/
 !.env.example
 *.key
 *.pem
+*.p12
 /secrets/
 
 # IDE
