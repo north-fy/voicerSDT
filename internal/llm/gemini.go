@@ -116,14 +116,14 @@ func (g *Gemini) Stream(ctx context.Context, req Request) (<-chan Delta, error) 
 		return nil, wrapTransportError("Gemini", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		return nil, statusError("Gemini", resp)
 	}
 
 	out := make(chan Delta, 8)
 	go func() {
 		defer close(out)
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 
 		err := readSSE(resp.Body, func(event sseEvent) error {
 			data := strings.TrimSpace(event.Data)

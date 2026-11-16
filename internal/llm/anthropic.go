@@ -64,7 +64,7 @@ func (a *Anthropic) Stream(ctx context.Context, req Request) (<-chan Delta, erro
 
 	messages := make([]anthropicMessage, 0, len(req.Messages))
 	for _, msg := range req.Messages {
-		messages = append(messages, anthropicMessage{Role: msg.Role, Content: msg.Content})
+		messages = append(messages, anthropicMessage(msg))
 	}
 	body, err := json.Marshal(anthropicRequest{
 		Model:       a.model,
@@ -92,14 +92,14 @@ func (a *Anthropic) Stream(ctx context.Context, req Request) (<-chan Delta, erro
 		return nil, wrapTransportError("Anthropic", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		return nil, statusError("Anthropic", resp)
 	}
 
 	out := make(chan Delta, 8)
 	go func() {
 		defer close(out)
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 
 		err := readSSE(resp.Body, func(event sseEvent) error {
 			data := strings.TrimSpace(event.Data)

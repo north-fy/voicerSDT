@@ -127,14 +127,14 @@ func (s *Store) Save(cfg Settings) error {
 		return fmt.Errorf("cannot create settings file: %w", err)
 	}
 	name := tmp.Name()
-	defer os.Remove(name)
+	defer func() { _ = os.Remove(name) }()
 
 	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return fmt.Errorf("cannot restrict settings file: %w", err)
 	}
 	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return fmt.Errorf("cannot write settings: %w", err)
 	}
 	if err := tmp.Close(); err != nil {

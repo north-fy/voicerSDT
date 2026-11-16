@@ -1,0 +1,13 @@
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+
+linters:
+  default: standard
+  exclusions:
+    # Wails-generated platform scaffolding (including build/ios) is not
+    # maintained as part of the app source.
+    paths:
+      - build

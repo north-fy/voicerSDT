@@ -26,9 +26,9 @@ func collect(t *testing.T, ch <-chan Delta) (string, error) {
 
 func writeSSE(w http.ResponseWriter, event, data string) {
 	if event != "" {
-		fmt.Fprintf(w, "event: %s\n", event)
+		_, _ = fmt.Fprintf(w, "event: %s\n", event)
 	}
-	fmt.Fprintf(w, "data: %s\n\n", data)
+	_, _ = fmt.Fprintf(w, "data: %s\n\n", data)
 	if flusher, ok := w.(http.Flusher); ok {
 		flusher.Flush()
 	}
@@ -85,7 +85,7 @@ func TestOpenAIStreamsDeltas(t *testing.T) {
 func TestOpenAIAuthFailed(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
-		fmt.Fprint(w, `{"error":{"message":"invalid api key"}}`)
+		_, _ = fmt.Fprint(w, `{"error":{"message":"invalid api key"}}`)
 	}))
 	defer srv.Close()
 

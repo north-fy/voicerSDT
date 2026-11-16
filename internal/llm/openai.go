@@ -67,7 +67,7 @@ func (o *OpenAI) Stream(ctx context.Context, req Request) (<-chan Delta, error) 
 		messages = append(messages, openAIMessage{Role: "system", Content: req.System})
 	}
 	for _, msg := range req.Messages {
-		messages = append(messages, openAIMessage{Role: msg.Role, Content: msg.Content})
+		messages = append(messages, openAIMessage(msg))
 	}
 
 	body, err := json.Marshal(openAIRequest{
@@ -94,14 +94,14 @@ func (o *OpenAI) Stream(ctx context.Context, req Request) (<-chan Delta, error) 
 		return nil, wrapTransportError("OpenAI", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		return nil, statusError("OpenAI", resp)
 	}
 
 	out := make(chan Delta, 8)
 	go func() {
 		defer close(out)
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 
 		err := readSSE(resp.Body, func(event sseEvent) error {
 			data := strings.TrimSpace(event.Data)

@@ -254,7 +254,8 @@ Dev-хелперы для проверки без хоткея: `VOICER_AUTOSTAR
 GitHub Actions workflow: `.github/workflows/ci.yml`. Запускается на push в `main`/`dev`,
 на pull request и вручную (`workflow_dispatch`).
 
-- **Go checks** (macOS): `gofmt`, `go vet ./...`, `go test ./... -race -count=1`.
+- **Go checks** (macOS): `gofmt`, `golangci-lint run ./...` (конфиг `.golangci.yml`,
+  версия закреплена `v2.15.0`), `go vet ./...`, `go test ./... -race -count=1`.
 - **Frontend build** (Ubuntu): `npm ci` и `npm run build` (`tsc` + Vite).
 - **Universal macOS package** (macOS): установка Wails CLI, `wails3 task package:universal`,
   проверка `lipo` для arm64 + x86_64, `codesign --verify --deep --strict`, выгрузка
@@ -268,6 +269,7 @@ Live-тесты Deepgram и ScreenCaptureKit в CI не запускаются: 
 
 ```bash
 gofmt -l main.go internal
+golangci-lint run ./...
 go vet ./...
 go test ./... -race -count=1
 npm ci --prefix frontend && npm run build --prefix frontend
