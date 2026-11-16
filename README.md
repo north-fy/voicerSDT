@@ -2,7 +2,7 @@
 
 Личный AI-ассистент для технических собеседований: слушает системный звук, показывает live-транскрипт и подсказывает ответ по горячей клавише.
 
-> **Статус:** MVP-0, шаг 4 из 6 выполнен. Работают оверлей, трей, хоткеи, content protection, захват системного звука, live-транскрипт через Deepgram и ответ LLM по хоткею с учётом контекста. Сохранение настроек и Keychain — следующий шаг.
+> **Статус:** MVP-0, шаг 5 из 6 выполнен. Работают оверлей, трей, хоткеи, content protection, захват системного звука, live-транскрипт через Deepgram, ответ LLM по хоткею, сохранение контекста и пресетов, ключи в macOS Keychain.
 >
 > Платформа: macOS. Архитектура готова к будущему Windows-порту.
 >
@@ -25,11 +25,14 @@
 - Ответ LLM по `⌘⇧A`: стриминг в оверлей, учёт темы, навыков, промпта и последних 12 реплик.
 - Провайдеры: OpenAI-совместимый (OpenAI, OpenRouter, DeepSeek, vLLM), Anthropic, Gemini.
 - Отмена ответа, повторный запрос, понятные ошибки ключа/авторизации без остановки транскрипта.
-- Настройки контекста (тема, навыки, промпт) — пока локально в UI, без сохранения.
+- Контекст (тема, навыки, промпт, язык, формат) сохраняется между запусками.
+- Пресеты контекста: сохранение, переключение и удаление профилей под разные собеседования.
+- Ключи Deepgram и LLM хранятся в macOS Keychain; переменные окружения остаются как fallback.
+- Выбор LLM-провайдера, модели и base URL в настройках с сохранением в JSON.
 
 ## Чего ещё нет
 
-- Сохранения настроек и ключей (Keychain).
+- Стабильной подписи и universal-сборки (шаг 6).
 - Скриншотов, истории, мок-интервью.
 
 ## Требования
@@ -51,14 +54,15 @@ npm install --prefix frontend
 wails3 build          # бинарник + bin/audiocap
 wails3 package        # .app: bin/voicer.app (хелпер копируется внутрь)
 
-# ключ Deepgram хранится в .env.local (gitignored), скрипт подхватывает его
+# ключи добавляются в настройках приложения (macOS Keychain)
 ./scripts/run.sh      # или: task run:env
 ```
 
-`.env.local` уже содержит `DEEPGRAM_API_KEY`; формат — обычные `KEY=value` строки.
-Скрипт `scripts/run.sh` читает файл и запускает упакованное приложение; `./scripts/run.sh dev`
-поднимает `wails3 dev` с тем же окружением. Запуск `.app` через Finder переменные не наследует,
-поэтому для STT используй скрипт (Keychain появится на шаге 5).
+Ключи вводятся в настройках Voicer и хранятся в macOS Keychain, поэтому `.app` можно
+запускать и через Finder. Для dev-режима остаётся `.env.local`: `scripts/run.sh` читает
+файл и запускает упакованное приложение, `./scripts/run.sh dev` поднимает `wails3 dev`
+с тем же окружением. Переменные окружения имеют приоритет над настройками для
+`VOICER_LLM_*`, а для ключей приоритет обратный — Keychain важнее env.
 
 Без ключа приложение всё равно запускается: звук захватывается и level meter работает,
 но транскрипта не будет — UI покажет ошибку с подсказкой.
@@ -98,20 +102,20 @@ VOICER_AUTOSTART_LISTEN=1 ./scripts/run.sh dev
 ## Ключ Deepgram
 
 Транскрипция идёт через Deepgram streaming: модель `nova-3` (Deepgram сам подставляет
-последний релиз `nova-3-general`) и язык `ru` по умолчанию. Ключ читается из
-переменной `DEEPGRAM_API_KEY`; локально она лежит в `.env.local` (файл в `.gitignore`,
-в репозиторий не попадает):
+последний релиз `nova-3-general`) и язык `ru` по умолчанию. Ключ добавляется в
+настройках Voicer → раздел «Deepgram» и хранится в macOS Keychain. Для dev-режима
+поддерживается переменная `DEEPGRAM_API_KEY` (например, в `.env.local`, файл в
+`.gitignore`):
 
 ```bash
 ./scripts/run.sh       # читает .env.local и запускает bin/voicer.app
 task run:env           # то же через Taskfile
 ```
 
-- Запуск `.app` через Finder не наследует переменные оболочки — используй скрипт.
-- `scripts/run.sh dev` запускает `wails3 dev` с ключом из `.env.local`.
+- Keychain важнее переменной окружения; в логе видно источник: `stt key source=keychain`.
 - Без ключа захват звука работает, level meter реагирует, но UI покажет «Транскрипция недоступна».
 - Неверный ключ даёт `stt_auth_failed` (HTTP 401); захват при этом не останавливается.
-- `.env.local` — временное решение: хранение ключа в Keychain появится на шаге 5.
+- Удалить ключ можно кнопкой «Удалить» в настройках; переменная окружения при этом снова станет источником, если задана.
 
 Язык и модель можно переопределить без пересборки:
 
@@ -130,8 +134,8 @@ VOICER_DEEPGRAM_URL=ws://127.0.0.1:8765/v1/listen ./scripts/run.sh  # fake/self-
 
 ## LLM
 
-Ответ по `⌘⇧A` стримится от выбранного провайдера. Ключи читаются из окружения
-(`.env.local` подхватывается `scripts/run.sh`):
+Ответ по `⌘⇧A` стримится от выбранного провайдера. Ключи добавляются в настройках
+(Keychain); переменные окружения из `.env.local` тоже работают и удобны для dev:
 
 | Провайдер | Ключ | База по умолчанию | Модель по умолчанию |
 |---|---|---|---|
@@ -139,7 +143,10 @@ VOICER_DEEPGRAM_URL=ws://127.0.0.1:8765/v1/listen ./scripts/run.sh  # fake/self-
 | `anthropic` | `ANTHROPIC_API_KEY` | `https://api.anthropic.com` | `claude-3-5-haiku-latest` |
 | `gemini` | `GEMINI_API_KEY` (или `GOOGLE_API_KEY`) | `https://generativelanguage.googleapis.com/v1beta` | `gemini-3.5-flash` |
 
-Провайдер выбирается автоматически по первому найденному ключу, либо явно:
+Провайдер, модель и base URL выбираются в настройках и сохраняются в `settings.json`;
+без явного выбора провайдер определяется автоматически по первому найденному ключу.
+Env-переопределения `VOICER_LLM_PROVIDER` / `VOICER_LLM_MODEL` / `VOICER_LLM_BASE_URL`
+имеют приоритет над настройками:
 
 ```bash
 VOICER_LLM_PROVIDER=openai \
@@ -174,6 +181,24 @@ VOICER_LLM_MODEL=anthropic/claude-sonnet-4.5 \
 Dev-хелперы для проверки без хоткея: `VOICER_AUTOSTART_ASK=<секунды>` и
 `VOICER_AUTOSTART_QUESTION=<текст>`.
 
+## Настройки и ключи
+
+- Профиль и пресеты: `~/Library/Application Support/Voicer/settings.json`, права `0600`,
+  атомарная запись. Каталог переопределяется `VOICER_CONFIG_DIR` (используется тестами).
+- Ключи: macOS Keychain, service `dev.north.voicer`, accounts `deepgram`, `openai`,
+  `anthropic`, `gemini`. Приложение обращается к Keychain через `/usr/bin/security`,
+  поэтому ad-hoc пересборки не вызывают новых запросов доступа.
+- Приоритет ключей: Keychain → переменная окружения. Приоритет LLM-настроек:
+  env → `settings.json`.
+- Пресет сохраняет тему, навыки, промпт, язык и формат; сохранение под тем же именем
+  обновляет существующий пресет.
+- Для тестов без Keychain: `VOICER_KEYCHAIN_DISABLED=1` (in-memory store).
+- Проверить Keychain из терминала без вывода секрета:
+
+```bash
+/usr/bin/security find-generic-password -s dev.north.voicer -a deepgram >/dev/null && echo ok
+```
+
 ## Хоткеи
 
 | Хоткей | Действие |
@@ -182,7 +207,7 @@ Dev-хелперы для проверки без хоткея: `VOICER_AUTOSTAR
 | `⌘⇧L` | Старт/стоп захвата системного звука |
 | `⌘⇧H` | Показать/скрыть оверлей |
 
-## Проверки шагов 2–4
+## Проверки шагов 2–5
 
 - Хелпер отдаёт ровный поток PCM: 32000 байт/сек (16 kHz × mono × 2 байта).
 - `--probe`, `--list` и захват с тоном проверены вручную; пик сигнала совпадает с тоном.
@@ -233,6 +258,18 @@ go test ./internal/llm ./internal/prompt ./internal/services -race
 - `wails3 build` и `wails3 package` проходят, `.app` подписан ad-hoc, хелпер лежит в
   `bin/voicer.app/Contents/MacOS/audiocap`.
 
+Шаг 5 проверен на упакованном приложении:
+
+- ключи Deepgram и Gemini добавлены в Keychain, env-переменные при запуске сняты:
+  в логе `stt key source=keychain`, ответ Gemini получен без `.env.local`;
+- сохранённый `settings.json` с пресетом загружается при старте:
+  `settings loaded … (presets=1 provider="gemini")`, ручной вопрос отвечен сохранённой моделью;
+- полный E2E: системный звук → Deepgram (`ru`, `nova-3`) → Gemini →
+  `answer ready (140 chars)`;
+- unit-тесты покрывают round-trip настроек, права `0600`, повреждённый JSON, пресеты,
+  приоритет Keychain/env, сохранённый контекст и язык в `Ask`;
+- Keychain round-trip тест: `VOICER_KEYCHAIN_TEST=1 go test ./internal/secrets -run TestKeychainRoundTrip -v`.
+
 Проверить content protection вручную: расшарить экран в Zoom/Meet и убедиться, что
 оверлей не виден. На некоторых методах захвата macOS поведение может отличаться —
 это best-effort, см. раздел рисков в [PLAN.md](PLAN.md).
@@ -253,7 +290,10 @@ voicer/
 │   ├── llm/gemini.go            # Gemini generateContent SSE
 │   ├── llm/factory.go           # выбор провайдера по env, дефолты
 │   ├── prompt/builder.go        # system/user промпт из контекста и транскрипта
-│   └── services/app.go          # сессия, события, транскрипт, стриминг ответа
+│   ├── settings/settings.go     # settings.json, дефолты, атомарная запись
+│   ├── secrets/secrets.go       # Keychain через security CLI, memory-store для тестов
+│   ├── services/app.go          # сессия, события, транскрипт, стриминг ответа
+│   └── services/config.go       # настройки, пресеты, ключи для UI
 ├── native/audiocap/
 │   ├── main.swift               # ScreenCaptureKit → s16le в stdout
 │   └── build.sh                 # universal arm64 + x86_64
@@ -274,5 +314,5 @@ voicer/
 
 ## Следующий шаг
 
-Шаг 5: сохранение контекста и пресетов, ключи в macOS Keychain, персистентность
-настроек между запусками.
+Шаг 6: universal-сборка, стабильная подпись (самоподписанный сертификат для TCC),
+финальная документация и проверка на реальном звонке.

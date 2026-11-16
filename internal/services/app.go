@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -12,6 +13,8 @@ import (
 	"github.com/north/voicer/internal/audio"
 	"github.com/north/voicer/internal/llm"
 	"github.com/north/voicer/internal/prompt"
+	"github.com/north/voicer/internal/secrets"
+	"github.com/north/voicer/internal/settings"
 	"github.com/north/voicer/internal/stt"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -44,11 +47,13 @@ type STTStatusPayload struct {
 }
 
 // AskInput carries the candidate profile and an optional manual question.
-// Empty profile fields fall back to prompt defaults.
+// Empty profile fields fall back to the persisted settings.
 type AskInput struct {
 	Topic    string `json:"topic,omitempty"`
 	Skills   string `json:"skills,omitempty"`
 	Prompt   string `json:"prompt,omitempty"`
+	Language string `json:"language,omitempty"`
+	Style    string `json:"style,omitempty"`
 	Question string `json:"question,omitempty"`
 }
 
@@ -75,6 +80,10 @@ const (
 type AppService struct {
 	mu sync.Mutex
 
+	settingsStore *settings.Store
+	settings      settings.Settings
+	secrets       secrets.Store
+
 	listening    bool
 	listenID     int
 	cancelListen context.CancelFunc
@@ -95,8 +104,27 @@ type AppService struct {
 	cancelAnswer context.CancelFunc
 }
 
+// NewAppService loads persisted settings and opens the Keychain-backed secret
+// store. A missing or unreadable settings file falls back to defaults.
 func NewAppService() *AppService {
-	return &AppService{}
+	store, err := settings.NewStore()
+	if err != nil {
+		log.Printf("voicer: settings directory: %v", err)
+		store = settings.NewStoreAt(filepath.Join(os.TempDir(), "voicer"))
+	}
+	return newAppService(store, secrets.NewStoreFromEnv())
+}
+
+func newAppService(store *settings.Store, keys secrets.Store) *AppService {
+	s := &AppService{settingsStore: store, secrets: keys}
+	cfg, err := store.Load()
+	if err != nil {
+		log.Printf("voicer: settings: %v", err)
+	}
+	s.settings = cfg
+	log.Printf("voicer: settings loaded from %s (presets=%d provider=%q)",
+		store.Path(), len(cfg.Presets), cfg.LLM.Provider)
+	return s
 }
 
 // State returns the current session state: idle, listening or answering.
@@ -270,17 +298,20 @@ func (s *AppService) handlePCM(id int, pcm []byte, level float64) {
 // startTranscription connects the Deepgram stream when a key is available.
 // It runs in the background so a slow network does not delay the overlay.
 func (s *AppService) startTranscription(ctx context.Context, id int) {
-	key := strings.TrimSpace(os.Getenv("DEEPGRAM_API_KEY"))
+	key, source := s.deepgramKey()
 	if key == "" {
 		payload := ErrorPayload{
 			Code:    stt.CodeKeyMissing,
-			Message: "DEEPGRAM_API_KEY не задан: транскрипция выключена, захват звука работает.",
+			Message: "Ключ Deepgram не задан: добавь его в настройках Voicer. Транскрипция выключена, захват звука работает.",
 			Action:  "deepgram_key",
 		}
 		log.Printf("voicer: transcription disabled: %s", payload.Message)
 		s.setSTTStatus(stt.StatusUnavailable, payload.Message)
 		s.emitError(payload)
 		return
+	}
+	if source != "" {
+		log.Printf("voicer: stt key source=%s", source)
 	}
 
 	recorder := stt.NewDeepgram(key,
@@ -428,9 +459,11 @@ func (s *AppService) STTStatus() STTStatusPayload {
 	return STTStatusPayload{State: s.sttState, Message: s.sttMessage}
 }
 
-// DeepgramKeyPresent reports whether DEEPGRAM_API_KEY is visible to the app.
+// DeepgramKeyPresent reports whether a Deepgram key is available from the
+// Keychain or the environment.
 func (s *AppService) DeepgramKeyPresent() bool {
-	return strings.TrimSpace(os.Getenv("DEEPGRAM_API_KEY")) != ""
+	key, _ := s.deepgramKey()
+	return key != ""
 }
 
 // ScreenRecordingGranted reports the current Screen Recording permission.
@@ -507,18 +540,20 @@ func (s *AppService) Ask(input AskInput) {
 		return
 	}
 
-	provider, err := llm.FromEnv()
+	cfg, err := llm.Resolve(s.llmGetenv)
 	if err != nil {
 		s.emitLLMError(err)
 		return
 	}
+	provider := cfg.NewProvider()
 
+	profile := s.currentContext()
 	system, user := prompt.Build(prompt.Context{
-		Topic:        input.Topic,
-		Skills:       input.Skills,
-		CustomPrompt: input.Prompt,
-		Language:     prompt.DefaultLanguage,
-		Style:        prompt.DefaultStyle,
+		Topic:        firstNonEmpty(input.Topic, profile.Topic),
+		Skills:       firstNonEmpty(input.Skills, profile.Skills),
+		CustomPrompt: firstNonEmpty(input.Prompt, profile.CustomPrompt),
+		Language:     firstNonEmpty(input.Language, profile.Language),
+		Style:        firstNonEmpty(input.Style, profile.Style),
 	}, turns)
 
 	s.mu.Lock()
@@ -618,9 +653,9 @@ func (s *AppService) emitLLMError(err error) {
 	s.emitError(payload)
 }
 
-// LLMStatus reports the configured provider for the settings UI.
+// LLMStatus reports the resolved provider for the settings UI.
 func (s *AppService) LLMStatus() LLMStatusPayload {
-	status := llm.CurrentStatus(os.Getenv)
+	status := llm.CurrentStatus(s.llmGetenv)
 	return LLMStatusPayload{
 		Provider:   status.Provider,
 		Model:      status.Model,
