@@ -2,7 +2,7 @@
 
 > Личный AI-ассистент для технических собеседований: слышит системный звук, показывает транскрипт и подсказывает ответ по горячей клавише.
 >
-> **Статус:** MVP-0, шаг 5 из 6 выполнен: каркас, оверлей/трей/хоткеи, захват звука, Deepgram, LLM-ответы, сохранение настроек, пресеты и ключи в macOS Keychain.
+> **Статус:** MVP-0, шаг 6 из 6 выполнен: universal-сборка, стабильная самоподписанная подпись, документация. Осталась ручная проверка на реальном звонке.
 > **Дата:** 2026-11-16
 > **Первый релиз:** macOS-first MVP-0. Кроссплатформенность (Windows) — следующий этап, архитектура готовится заранее.
 
@@ -38,7 +38,7 @@
 | Хоткеи / трей | `app.GlobalShortcut`, встроенный трей Wails v3 | Carbon на macOS, `RegisterHotKey` на Windows — без своего cgo |
 | Невидимость | `ContentProtectionEnabled` | `NSWindowSharingNone` на macOS, `WDA_EXCLUDEFROMCAPTURE` на Windows |
 | История сессий | Нет в MVP-0 (в памяти) | Сначала проверить core-сценарий |
-| Сборка | `.app` universal, ad-hoc/self-signed | Нотаризация — позже |
+| Сборка | `.app` universal, self-signed сертификат | Нотаризация — позже |
 
 Проверено на момент планирования:
 
@@ -289,7 +289,7 @@ Swift-хелпер:
 - Go находит хелпер рядом с исполняемым файлом (`Contents/MacOS/audiocap`), в dev — в `bin/audiocap`;
 - PCM-контракт: 16 kHz, mono, s16le, чанки по 100 мс; Go считает RMS-уровень по шкале −60 dBFS.
 
-Требует разрешения **Screen & System Audio Recording** (Screen Recording). При отказе — онбординг с deep link в System Settings. Из-за ad-hoc подписи TCC может запрашивать доступ заново после пересборки бинарника.
+Требует разрешения **Screen & System Audio Recording** (Screen Recording). При отказе — онбординг с deep link в System Settings. Подпись стабильная (самоподписанный сертификат), поэтому TCC не сбрасывается при пересборке; ad-hoc fallback может снова запросить доступ.
 
 ### 9.3 STT
 
@@ -448,12 +448,12 @@ env `VOICER_LLM_*` важнее JSON. STT-параметры (`nova-3`, `ru`) и
 | 3 ✅ | Deepgram, транскрипт, буфер реплик, реконнект | Готово: live-транскрипт в оверлее, partial/final, реконнект, онбординг ключа | 1 |
 | 4 ✅ | LLM-адаптеры, стриминг, prompt builder, отмена | Готово: OpenAI-совместимый/Anthropic/Gemini, контекстный промпт, стриминг по `⌘⇧A` | 1 |
 | 5 ✅ | Окно контекста, пресеты, Keychain, персистентность | Готово: settings.json, пресеты, ключи в Keychain, выбор провайдера/модели | 1 |
-| 6 | Сборка universal, подпись, README, проверка на звонке | Готовый `.app` | 0.5–1 |
+| 6 ✅ | Сборка universal, подпись, README, проверка на звонке | Готово: universal `.app`, стабильный сертификат, чек-лист; ручной звонок остаётся | 0.5–1 |
 | **Итого** | | | **~5–6 дней** |
 
 Порядок неслучаен: шаги 1–2 проверяют главные риски (невидимость и звук) до написания остального.
 
-Фактически шаги 0–3 выполнены 2026-11-14, шаг 4 — 2026-11-15, шаг 5 — 2026-11-16. Проверено:
+Фактически шаги 0–3 выполнены 2026-11-14, шаг 4 — 2026-11-15, шаг 5 — 2026-11-16, шаг 6 — 2026-11-16. Проверено:
 
 - `wails3 build` и `wails3 package` проходят, `.app` подписан ad-hoc;
 - процесс зарегистрирован как `UIElement` — иконки в Dock нет;
@@ -504,9 +504,15 @@ env `VOICER_LLM_*` важнее JSON. STT-параметры (`nova-3`, `ru`) и
 
 ## 12. Упаковка и подпись
 
-- `wails3 build` → `.app`; universal (arm64 + x86_64).
-- Swift-хелпер собирается под обе архитектуры и кладётся в `Contents/MacOS/` (или `Resources/`), подписывается **до** подписи приложения.
-- Для стабильного TCC рекомендуется самоподписанный сертификат: при ad-hoc пересборке macOS может снова запрашивать Screen Recording.
+- `wails3 build` → бинарник; `wails3 package` → `.app` текущей архитектуры.
+- `wails3 task package:universal` → universal `.app` (arm64 + x86_64); сборка вариантов
+  идёт последовательно, чтобы не было гонки за `frontend/dist` и `bin/audiocap`.
+- Swift-хелпер собирается под обе архитектуры и кладётся в `Contents/MacOS/`; подписывается
+  **до** подписи приложения.
+- `scripts/signing/setup.sh` создаёт самоподписанный сертификат `Voicer Self-Signed` в
+  отдельном keychain `~/Library/Keychains/voicer-signing.keychain-db`, добавляет его в
+  user search list и trust для code signing. Пароль keychain — случайный, `0600`, вне репозитория.
+- `scripts/signing/sign.sh` подписывает хелпер и `.app`; без сертификата откатывается на ad-hoc.
 - Нотаризация и DMG — после MVP-0.
 - README: требования, установка, выдача разрешений, где взять ключи.
 
@@ -532,8 +538,11 @@ env `VOICER_LLM_*` важнее JSON. STT-параметры (`nova-3`, `ru`) и
 - ключ **Deepgram** для STT;
 - ключ хотя бы одного LLM-провайдера (удобнее всего OpenRouter — один ключ на GPT/Claude/Gemini);
 - разрешение **Screen Recording** для приложения;
-- желательно самоподписанный сертификат в Keychain для стабильного TCC;
-- проверка на реальном звонке (Zoom/Meet) — без этого нельзя подтвердить невидимость.
+- самоподписанный сертификат создаётся скриптом `scripts/signing/setup.sh`; пароль
+  login-keychain не нужен;
+- проверка на реальном звонке (Zoom/Meet) — без этого нельзя подтвердить невидимость;
+  чек-лист в README, автоматическая проверка `./scripts/check-overlay.sh` подтверждает
+  `layer=3` и `sharing=0`.
 
 Пока ключей нет, разработка идёт на мок-STT/мок-LLM: пайплайн и UI тестируются полностью, реальные адаптеры подключаются в конце.
 
@@ -799,3 +808,40 @@ env `VOICER_LLM_*` важнее JSON. STT-параметры (`nova-3`, `ru`) и
   (`answer ready (233 chars)`).
 
 Следующий шаг: universal-сборка, стабильная подпись и проверка на реальном звонке (шаг 6).
+
+### 2026-11-16 — шаг 6
+
+Сделано:
+
+- `Taskfile.yml`: задачи `build:universal` и `package:universal`;
+  `wails3 task package:universal` собирает arm64 и amd64 последовательно, затем `lipo`;
+- `build/darwin/Taskfile.yml`: universal-сборка без параллельной гонки за `frontend/dist`
+  и `bin/audiocap`; macOS deployment target поднят до 14.0 (совпадает с `Info.plist`);
+  бандл подписывается через `codesign:macos`;
+- `scripts/signing/setup.sh`: одноразовое создание самоподписанного сертификата
+  `Voicer Self-Signed` в отдельном keychain, trust для code signing, user search list,
+  случайный пароль в `~/Library/Keychains/voicer-signing.password` (`0600`);
+- `scripts/signing/sign.sh`: stable-подпись хелпера и `.app`, fallback на ad-hoc;
+  переопределения `VOICER_SIGN_IDENTITY`, `VOICER_SIGN_KEYCHAIN`, `VOICER_SIGN_PASSWORD_FILE`;
+- `scripts/window-info.swift` и `scripts/check-overlay.sh`: проверка запущенного оверлея
+  (`layer=3`, `sharing=0`, ширина 380); задача `wails3 task check:overlay`;
+- README: universal-сборка, подпись/TCC, автоматическая проверка и ручной чек-лист звонка;
+- `.gitignore`: добавлены `*.p12` как страховка от случайного коммита ключевых файлов.
+
+Проверено:
+
+- `wails3 task package:universal` проходит; `lipo -archs` для приложения и хелпера —
+  `x86_64 arm64`;
+- `codesign --verify --deep --strict bin/voicer.app` проходит;
+- designated requirement стабилен между двумя пересборками:
+  `identifier "dev.north.voicer" and certificate leaf = H"…"`;
+- universal `.app` запускается, Keychain-ключи читаются, Deepgram получает системный звук
+  (`audio flowing`, `stt connected`, русские реплики);
+- `./scripts/check-overlay.sh`: `owner=Voicer layer=3 sharing=0 bounds={ Width = 380; Height = 560 }`;
+- после пересборки с сертификатом TCC-разрешение не сбрасывается.
+
+Осталось:
+
+- ручной звонок в Zoom/Meet/Teams по чек-листу README: оверлей не должен попадать в
+  шаринг экрана и превью собеседника; проверить `⌘⇧A`, `⌘⇧L`, `⌘⇧H` во время звонка;
+- нотаризация Apple и DMG — вне MVP-0.

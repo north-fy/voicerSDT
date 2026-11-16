@@ -29,6 +29,18 @@ tasks:
     cmds:
       - task: "{{.GOOS}}:package"
 
+  build:universal:
+    summary: Builds a universal macOS binary (arm64 + amd64)
+    platforms: [darwin]
+    cmds:
+      - task: "darwin:build:universal"
+
+  package:universal:
+    summary: Packages a universal macOS .app bundle (arm64 + amd64)
+    platforms: [darwin]
+    cmds:
+      - task: "darwin:package:universal"
+
   run:
     summary: Runs the application
     cmds:
@@ -38,6 +50,12 @@ tasks:
     summary: Runs the packaged app with secrets from .env.local
     cmds:
       - ./scripts/run.sh
+
+  check:overlay:
+    summary: Verifies the running overlay is floating and excluded from screen capture
+    platforms: [darwin]
+    cmds:
+      - ./scripts/check-overlay.sh
 
   dev:
     summary: Runs the application in development mode
