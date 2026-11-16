@@ -1,0 +1,130 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "22"
+  WAILS_VERSION: "v3.0.0"
+
+jobs:
+  go:
+    name: Go checks
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check formatting
+        run: |
+          unformatted="$(gofmt -l main.go internal)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt is required for:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Unit and integration tests
+        run: go test ./... -race -count=1
+        env:
+          VOICER_KEYCHAIN_DISABLED: "1"
+
+  frontend:
+    name: Frontend build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check and build
+        run: npm run build
+
+  package:
+    name: Universal macOS package
+    runs-on: macos-latest
+    needs: [go, frontend]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Wails CLI
+        run: |
+          go install github.com/wailsapp/wails/v3/cmd/wails3@${{ env.WAILS_VERSION }}
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Install frontend dependencies
+        run: npm ci --prefix frontend
+
+      - name: Build universal app
+        run: wails3 task package:universal
+
+      - name: Check generated bindings are up to date
+        run: |
+          wails3 generate bindings \
+            -f '-tags production -trimpath -buildvcs=false -ldflags="-w -s"' \
+            -clean=true -ts -i
+          if [ -n "$(git status --porcelain -- frontend/bindings)" ]; then
+            echo "::error::frontend/bindings is stale; regenerate with the command above and commit the result"
+            git status --short -- frontend/bindings
+            git diff -- frontend/bindings
+            exit 1
+          fi
+
+      - name: Verify architectures and signature
+        run: |
+          app="bin/voicer.app/Contents/MacOS/voicer"
+          helper="bin/voicer.app/Contents/MacOS/audiocap"
+          echo "app: $(lipo -archs "$app")"
+          echo "helper: $(lipo -archs "$helper")"
+          lipo -archs "$app" | grep -qw arm64
+          lipo -archs "$app" | grep -qw x86_64
+          lipo -archs "$helper" | grep -qw arm64
+          lipo -archs "$helper" | grep -qw x86_64
+          test -f bin/voicer.app/Contents/Info.plist
+          codesign --verify --deep --strict --verbose=2 bin/voicer.app
+
+      - name: Upload app bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: voicer-universal
+          path: bin/voicer.app
+          if-no-files-found: error
+          retention-days: 14

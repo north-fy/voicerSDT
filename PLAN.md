@@ -826,6 +826,8 @@ env `VOICER_LLM_*` важнее JSON. STT-параметры (`nova-3`, `ru`) и
 - `scripts/window-info.swift` и `scripts/check-overlay.sh`: проверка запущенного оверлея
   (`layer=3`, `sharing=0`, ширина 380); задача `wails3 task check:overlay`;
 - README: universal-сборка, подпись/TCC, автоматическая проверка и ручной чек-лист звонка;
+- `.github/workflows/ci.yml`: Go checks (gofmt/vet/test с `-race`) и frontend build на
+  Ubuntu, universal macOS package с проверкой `lipo`/`codesign` и выгрузкой артефакта;
 - `.gitignore`: добавлены `*.p12` как страховка от случайного коммита ключевых файлов.
 
 Проверено:

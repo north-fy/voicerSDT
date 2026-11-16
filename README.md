@@ -1,5 +1,7 @@
 # Voicer
 
+[![CI](https://github.com/north-fy/voicerSDT/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/north-fy/voicerSDT/actions/workflows/ci.yml)
+
 Личный AI-ассистент для технических собеседований: слушает системный звук, показывает live-транскрипт и подсказывает ответ по горячей клавише.
 
 > **Статус:** MVP-0, шаг 6 из 6 выполнен: universal-сборка (arm64 + x86_64), стабильная самоподписанная подпись для TCC, документация. Осталась ручная проверка видимости на реальном звонке.
@@ -246,6 +248,34 @@ Dev-хелперы для проверки без хоткея: `VOICER_AUTOSTAR
 | `⌘⇧A` | Ответить на последний вопрос через LLM |
 | `⌘⇧L` | Старт/стоп захвата системного звука |
 | `⌘⇧H` | Показать/скрыть оверлей |
+
+## CI
+
+GitHub Actions workflow: `.github/workflows/ci.yml`. Запускается на push в `main`/`dev`,
+на pull request и вручную (`workflow_dispatch`).
+
+- **Go checks** (macOS): `gofmt`, `go vet ./...`, `go test ./... -race -count=1`.
+- **Frontend build** (Ubuntu): `npm ci` и `npm run build` (`tsc` + Vite).
+- **Universal macOS package** (macOS): установка Wails CLI, `wails3 task package:universal`,
+  проверка `lipo` для arm64 + x86_64, `codesign --verify --deep --strict`, выгрузка
+  `voicer-universal` артефактом на 14 дней.
+
+Live-тесты Deepgram и ScreenCaptureKit в CI не запускаются: нужны реальные ключи,
+разрешение и звук. Они остаются opt-in (`VOICER_DEEPGRAM_LIVE=1`, `VOICER_AUDIO_TEST=1`).
+Секреты в workflow не передаются.
+
+Локальный эквивалент:
+
+```bash
+gofmt -l main.go internal
+go vet ./...
+go test ./... -race -count=1
+npm ci --prefix frontend && npm run build --prefix frontend
+wails3 generate bindings -f '-tags production -trimpath -buildvcs=false -ldflags="-w -s"' -clean=true -ts -i
+git diff --exit-code -- frontend/bindings
+wails3 task package:universal
+codesign --verify --deep --strict bin/voicer.app
+```
 
 ## Проверки шагов 2–6
 
