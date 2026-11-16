@@ -38,6 +38,15 @@ jobs:
             exit 1
           fi
 
+      # main.go embeds frontend/dist, which is gitignored and absent on a clean
+      # checkout. Vet/test only need the directory to exist; the frontend job
+      # and the package job build the real assets.
+      - name: Create frontend embed placeholder
+        run: |
+          mkdir -p frontend/dist
+          printf '%s\n' '<!doctype html><meta charset="utf-8"><title>Voicer CI</title>' \
+            > frontend/dist/index.html
+
       - name: Vet
         run: go vet ./...
 
