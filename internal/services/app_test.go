@@ -21,10 +21,14 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
-	os.Setenv("VOICER_CONFIG_DIR", dir)
-	os.Setenv("VOICER_KEYCHAIN_DISABLED", "1")
+	if err := os.Setenv("VOICER_CONFIG_DIR", dir); err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("VOICER_KEYCHAIN_DISABLED", "1"); err != nil {
+		panic(err)
+	}
 	code := m.Run()
-	os.RemoveAll(dir)
+	_ = os.RemoveAll(dir)
 	os.Exit(code)
 }
 

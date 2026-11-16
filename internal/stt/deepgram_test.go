@@ -72,7 +72,7 @@ func TestDeepgramStreamsPartialAndFinal(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 
 		// Wait for the writer to send audio before answering.
 		if _, _, err := conn.ReadMessage(); err != nil {
@@ -203,22 +203,22 @@ func TestDeepgramReconnectsAfterDrop(t *testing.T) {
 		case 1:
 			// First connection: deliver one partial, then drop.
 			if _, _, err := conn.ReadMessage(); err != nil {
-				conn.Close()
+				_ = conn.Close()
 				return
 			}
 			_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"Results","is_final":false,"channel":{"alternatives":[{"transcript":"первый"}]}}`))
 			time.Sleep(20 * time.Millisecond)
-			conn.Close()
+			_ = conn.Close()
 		default:
 			secondConnection <- conn
 			if _, _, err := conn.ReadMessage(); err != nil {
-				conn.Close()
+				_ = conn.Close()
 				return
 			}
 			_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"Results","is_final":true,"channel":{"alternatives":[{"transcript":"второй"}]}}`))
 			for {
 				if _, _, err := conn.ReadMessage(); err != nil {
-					conn.Close()
+					_ = conn.Close()
 					return
 				}
 			}

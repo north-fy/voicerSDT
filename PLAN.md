@@ -826,6 +826,10 @@ env `VOICER_LLM_*` важнее JSON. STT-параметры (`nova-3`, `ru`) и
 - `scripts/window-info.swift` и `scripts/check-overlay.sh`: проверка запущенного оверлея
   (`layer=3`, `sharing=0`, ширина 380); задача `wails3 task check:overlay`;
 - README: universal-сборка, подпись/TCC, автоматическая проверка и ручной чек-лист звонка;
+- `.github/workflows/ci.yml`: Go checks (gofmt/golangci-lint/vet/test с `-race`) и frontend build на
+  Ubuntu, universal macOS package с проверкой `lipo`/`codesign` и выгрузкой артефакта;
+- `.golangci.yml`: конфиг golangci-lint v2 (standard linters, исключён `build/`),
+  версия закреплена `v2.15.0` в CI;
 - `.gitignore`: добавлены `*.p12` как страховка от случайного коммита ключевых файлов.
 
 Проверено:
@@ -838,7 +842,9 @@ env `VOICER_LLM_*` важнее JSON. STT-параметры (`nova-3`, `ru`) и
 - universal `.app` запускается, Keychain-ключи читаются, Deepgram получает системный звук
   (`audio flowing`, `stt connected`, русские реплики);
 - `./scripts/check-overlay.sh`: `owner=Voicer layer=3 sharing=0 bounds={ Width = 380; Height = 560 }`;
-- после пересборки с сертификатом TCC-разрешение не сбрасывается.
+- после пересборки с сертификатом TCC-разрешение не сбрасывается;
+- `golangci-lint run ./...` (v2.15.0, конфиг `.golangci.yml`) — `0 issues`;
+  `actionlint` для workflow — без ошибок.
 
 Осталось:
 

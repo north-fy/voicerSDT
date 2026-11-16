@@ -601,7 +601,6 @@ func (s *AppService) Ask(input AskInput) {
 			Temperature: answerTemperature,
 		})
 		if err != nil {
-			failed = true
 			s.emitLLMError(err)
 			return
 		}
