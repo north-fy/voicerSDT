@@ -28,6 +28,7 @@ func init() {
 	application.RegisterEvent[string]("ui:view")
 	application.RegisterEvent[float64]("audio:level")
 	application.RegisterEvent[services.PartialPayload]("transcript:partial")
+	application.RegisterEvent[int]("session:started")
 	application.RegisterEvent[services.FinalPayload]("transcript:final")
 	application.RegisterEvent[services.STTStatusPayload]("stt:status")
 	application.RegisterEvent[services.ErrorPayload]("error")

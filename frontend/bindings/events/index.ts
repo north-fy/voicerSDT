@@ -34,6 +34,11 @@ export const AudioLevel = "audio:level";
 export const Error = "error";
 
 /**
+ * Name of the custom event "session:started".
+ */
+export const SessionStarted = "session:started";
+
+/**
  * Name of the custom event "state".
  */
 export const State = "state";

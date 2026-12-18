@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/north/voicer/internal/llm"
 	"github.com/north/voicer/internal/secrets"
 	"github.com/north/voicer/internal/settings"
 )
@@ -162,19 +163,19 @@ func TestLLMEnvUsesSettingsAndKeychain(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := s.llmGetenv("GEMINI_API_KEY"); got != "gemini-key" {
+	if got := s.llmLookup()("GEMINI_API_KEY"); got != "gemini-key" {
 		t.Fatalf("key = %q", got)
 	}
-	if got := s.llmGetenv("VOICER_LLM_PROVIDER"); got != "gemini" {
+	if got := s.llmLookup()("VOICER_LLM_PROVIDER"); got != "gemini" {
 		t.Fatalf("provider = %q", got)
 	}
-	if got := s.llmGetenv("VOICER_LLM_MODEL"); got != "gemini-3.5-flash" {
+	if got := s.llmLookup()("VOICER_LLM_MODEL"); got != "gemini-3.5-flash" {
 		t.Fatalf("model = %q", got)
 	}
 
 	// Explicit environment variables still win for dev runs.
 	t.Setenv("VOICER_LLM_MODEL", "env-model")
-	if got := s.llmGetenv("VOICER_LLM_MODEL"); got != "env-model" {
+	if got := s.llmLookup()("VOICER_LLM_MODEL"); got != "env-model" {
 		t.Fatalf("env model = %q", got)
 	}
 }
@@ -244,5 +245,40 @@ func TestAskUsesSavedContextAndLanguage(t *testing.T) {
 			t.Fatalf("answer did not finish; state = %q", s.State())
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestProviderIsolation(t *testing.T) {
+	clearLLMEnv(t)
+	s, store, keys := newConfigService(t)
+	if err := keys.Set(keyGemini, "stored"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GEMINI_API_KEY", "environment")
+	if _, err := s.SaveSettings(SettingsInput{Provider: "openai", BaseURL: "https://gateway.test", Model: "custom"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VOICER_LLM_BASE_URL", "https://unbound.test")
+	if got := s.llmLookup()("VOICER_LLM_BASE_URL"); got != "https://gateway.test" {
+		t.Fatal("unbound environment URL replaced saved address")
+	}
+	t.Setenv("VOICER_LLM_BASE_URL", "")
+	t.Setenv("VOICER_LLM_PROVIDER", "gemini")
+	cfg, err := llm.Resolve(s.llmLookup())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.APIKey != "stored" || cfg.BaseURL == "https://gateway.test" || cfg.Model == "custom" {
+		t.Fatal("provider override reused wrong key or profile")
+	}
+	if _, err := s.SaveSettings(SettingsInput{Provider: "gemini"}); err != nil {
+		t.Fatal(err)
+	}
+	saved := newAppService(store, keys).Settings()
+	if saved.Profiles["openai"].BaseURL != "https://gateway.test" || saved.BaseURL != "" {
+		t.Fatal("profiles not isolated after restart")
+	}
+	if _, err := s.SaveSettings(SettingsInput{BaseURL: "https://gateway.test"}); err == nil {
+		t.Fatal("auto mode accepted a custom endpoint")
 	}
 }

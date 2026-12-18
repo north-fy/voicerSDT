@@ -43,10 +43,11 @@ type LLM struct {
 
 // Settings is the persisted document.
 type Settings struct {
-	Version int      `json:"version"`
-	Context Context  `json:"context"`
-	Presets []Preset `json:"presets"`
-	LLM     LLM      `json:"llm"`
+	Version  int            `json:"version"`
+	Context  Context        `json:"context"`
+	Presets  []Preset       `json:"presets"`
+	LLM      LLM            `json:"llm"`
+	Profiles map[string]LLM `json:"profiles,omitempty"`
 }
 
 // Defaults returns the profile shown on first launch.

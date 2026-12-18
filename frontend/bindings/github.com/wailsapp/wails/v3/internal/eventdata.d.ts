@@ -17,6 +17,7 @@ declare module "@wailsio/runtime" {
             "answer:start": string;
             "audio:level": number;
             "error": services$0.ErrorPayload;
+            "session:started": number;
             "state": string;
             "stt:status": services$0.STTStatusPayload;
             "transcript:final": services$0.FinalPayload;
