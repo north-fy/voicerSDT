@@ -1,4 +1,4 @@
-//go:build !darwin
+//go:build !darwin && !windows
 
 package audio
 
@@ -7,8 +7,6 @@ import "context"
 type unsupportedSource struct{}
 
 // NewSource returns a capture source for platforms without an implementation.
-// Windows support (WASAPI loopback) is planned; until then the UI shows this
-// error instead of silently doing nothing.
 func NewSource() Source {
 	return unsupportedSource{}
 }

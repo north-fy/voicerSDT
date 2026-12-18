@@ -146,3 +146,37 @@ jobs:
           path: bin/voicer.app
           if-no-files-found: error
           retention-days: 14
+
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    env:
+      GOARCH: amd64
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --prefix frontend
+      - run: npm run build --prefix frontend
+      - run: go vet ./...
+      - run: go test ./... -count=1
+      - name: Install Wails CLI
+        run: go install "github.com/wailsapp/wails/v3/cmd/wails3@${{ env.WAILS_VERSION }}"
+      - name: Embed Windows resources
+        run: wails3 generate syso -arch amd64 -icon build/windows/icon.ico -manifest build/windows/wails.exe.manifest -info build/windows/info.json -out wails_windows_amd64.syso
+      - name: Build Voicer
+        run: go build -tags production -trimpath -buildvcs=false -ldflags "-s -w -H windowsgui" -o bin/Voicer.exe .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voicer-windows-x64
+          path: bin/Voicer.exe
+          if-no-files-found: error
+          retention-days: 14

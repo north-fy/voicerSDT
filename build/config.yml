@@ -8,7 +8,7 @@ info:
   companyName: "north" # The name of the company
   productName: "Voicer" # The name of the application
   productIdentifier: "dev.north.voicer" # The unique product identifier
-  description: "AI interview assistant for macOS" # The application description
+  description: "AI interview assistant for macOS and Windows" # The application description
   copyright: "(c) 2026, north" # Copyright text
   comments: "Voicer - AI interview assistant" # Comments
   version: "0.1.0" # The application version

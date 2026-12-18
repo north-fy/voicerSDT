@@ -2,8 +2,10 @@ package secrets
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"testing"
+	"time"
 )
 
 func TestMemoryStore(t *testing.T) {
@@ -46,10 +48,11 @@ func TestNewStoreFromEnv(t *testing.T) {
 // TestKeychainRoundTrip touches the real Keychain and is opt-in.
 func TestKeychainRoundTrip(t *testing.T) {
 	if os.Getenv("VOICER_KEYCHAIN_TEST") != "1" {
-		t.Skip("set VOICER_KEYCHAIN_TEST=1 to exercise the macOS Keychain")
+		t.Skip("set VOICER_KEYCHAIN_TEST=1 to exercise the system credential store")
 	}
 	store := NewKeychain()
-	const account = "voicer-test-key"
+	account := fmt.Sprintf("voicer-test-%d", time.Now().UnixNano())
+	t.Cleanup(func() { _ = store.Delete(account) })
 
 	if err := store.Delete(account); err != nil {
 		t.Fatalf("Delete: %v", err)

@@ -28,6 +28,11 @@ import {
   UiView,
 } from '../bindings/events'
 
+const windows = navigator.platform.startsWith('Win')
+const shortcut = windows ? 'Ctrl+Shift+' : '⌘⇧'
+const vault = windows ? 'Диспетчер учётных данных Windows' : 'macOS Keychain'
+const settingsPath = windows ? '%APPDATA%/Voicer/settings.json' : '~/Library/Application Support/Voicer/settings.json'
+
 type View = 'assistant' | 'settings'
 
 type Turn = {
@@ -408,7 +413,7 @@ function App() {
       } else {
         setLlmDraft('')
       }
-      setKeyMessage('Ключ сохранён в macOS Keychain')
+      setKeyMessage('Ключ сохранён — ' + vault)
       refreshAllKeys()
     } catch (error) {
       setSettingsError(error instanceof Error ? error.message : String(error))
@@ -460,7 +465,7 @@ function App() {
     if (!status.present) {
       return 'нет ключа'
     }
-    return status.source === 'keychain' ? 'macOS Keychain' : 'переменная окружения'
+    return status.source === 'keychain' ? vault : 'переменная окружения'
   }
 
   const selectedKeyStatus =
@@ -564,8 +569,8 @@ function App() {
                         : 'Нажми «Слушать» — Voicer начнёт распознавать речь собеседника.'}
                   </p>
                   <p className="hint">
-                    Хоткеи: <kbd>⌘⇧A</kbd> — ответ, <kbd>⌘⇧L</kbd> — слушать,{' '}
-                    <kbd>⌘⇧H</kbd> — скрыть.
+                    Хоткеи: <kbd>{shortcut}A</kbd> — ответ, <kbd>{shortcut}L</kbd> — слушать,{' '}
+                    <kbd>{shortcut}H</kbd> — скрыть.
                   </p>
                 </div>
               )}
@@ -622,7 +627,7 @@ function App() {
                     Стоп
                   </button>
                 ) : (
-                  <button className="primary-btn" onClick={ask} title="Ответить (⌘⇧A)">
+                  <button className="primary-btn" onClick={ask} title={'Ответить (' + shortcut + 'A)'}>
                     Ответ
                   </button>
                 )}
@@ -650,7 +655,7 @@ function App() {
                       Deepgram {sttStateLabels[sttState] ?? sttState}
                     </span>
                   )}
-                  <span className="shortcut-hint">⌘⇧A — ответ</span>
+                  <span className="shortcut-hint">{shortcut}A — ответ</span>
                 </span>
               </div>
             </footer>
@@ -729,7 +734,7 @@ function App() {
               {settingsSaved && <span className="saved-note">Сохранено</span>}
             </div>
             <p className="settings-note">
-              Профиль хранится в ~/Library/Application Support/Voicer/settings.json, ключи — в macOS Keychain.
+              Профиль — {settingsPath}. Хранилище ключей — {vault}.
             </p>
             {settingsError && <p className="settings-error">{settingsError}</p>}
 
@@ -788,7 +793,7 @@ function App() {
                         llmStatus.model || 'модель по умолчанию'
                       }. Выбери провайдера, чтобы сохранить ключ вручную.`
                     : llmStatus?.message ||
-                      'Ключ не найден. Выбери провайдера и сохрани ключ в Keychain.'}
+                      'Ключ не найден. Выбери провайдера и сохрани ключ.'}
                 </p>
               )}
               <p className="settings-note">
@@ -847,13 +852,16 @@ function App() {
                   ? `Статус: ${sttStateLabels[sttState] ?? sttState}${
                       sttMessage ? ` — ${sttMessage}` : ''
                     }`
-                  : 'Ключ хранится в Keychain. Переменная DEEPGRAM_API_KEY тоже работает.'}
+                  : 'Ключ хранится в системе. Переменная DEEPGRAM_API_KEY тоже работает.'}
               </p>
             </section>
 
             {keyMessage && <p className="settings-note">{keyMessage}</p>}
 
             <h2>Доступ к звуку</h2>
+            {windows ? (
+              <p className="settings-note">WASAPI захватывает звук устройства вывода Windows по умолчанию. После смены устройства перезапусти прослушивание. Микрофон не используется.</p>
+            ) : (
             <section className="permission-card">
               <div className="permission-head">
                 <span className={`status-dot ${permission === 'granted' ? 'is-live' : ''}`}/>
@@ -881,6 +889,7 @@ function App() {
                 После выдачи доступа перезапусти Voicer: macOS применяет разрешение не сразу.
               </p>
             </section>
+            )}
 
             <button className="primary-btn" onClick={() => setView('assistant')}>
               Назад
