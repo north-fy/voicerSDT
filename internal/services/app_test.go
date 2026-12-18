@@ -250,6 +250,8 @@ func TestAskStreamsAnswerFromFakeProvider(t *testing.T) {
 	s.listening = true
 	s.listenID = 1
 	s.transcript = []FinalPayload{
+		{Text: "НЕ ОТПРАВЛЯТЬ"},
+		{Text: "Контекст Go"},
 		{Text: "Расскажи про горутины"},
 		{Text: "И чем они отличаются от потоков?"},
 	}
@@ -270,6 +272,9 @@ func TestAskStreamsAnswerFromFakeProvider(t *testing.T) {
 			t.Fatalf("system prompt is missing context:\n%s", body.Messages[0].Content)
 		}
 		user := body.Messages[1].Content
+		if strings.Contains(user, "НЕ ОТПРАВЛЯТЬ") || !strings.Contains(user, "Контекст Go") || !strings.Contains(user, "последний содержательный вопрос") {
+			t.Fatalf("incorrect transcript context: %s", user)
+		}
 		if !strings.Contains(user, "Расскажи про горутины") || !strings.Contains(user, "И чем они отличаются от потоков?") {
 			t.Fatalf("user prompt is missing transcript turns:\n%s", user)
 		}
