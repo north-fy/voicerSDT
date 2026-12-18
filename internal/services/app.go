@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -69,7 +70,7 @@ const (
 	// transcriptLimit caps the utterances kept in memory for answer building.
 	transcriptLimit = 50
 	// answerTranscriptTurns is the transcript tail sent to the model.
-	answerTranscriptTurns = 12
+	answerTranscriptTurns = 3
 	answerMaxTokens       = 500
 	answerTemperature     = 0.4
 )
@@ -83,16 +84,14 @@ type AppService struct {
 	settingsStore *settings.Store
 	settings      settings.Settings
 	secrets       secrets.Store
-
-	sessionID    int
-	listening    bool
-	listenID     int
-	cancelListen context.CancelFunc
-	source       audio.Source
-	level        float64
-	lastLevelAt  time.Time
-	gotAudio     bool
-	lastError    *ErrorPayload
+	listening     bool
+	listenID      int
+	cancelListen  context.CancelFunc
+	source        audio.Source
+	level         float64
+	lastLevelAt   time.Time
+	gotAudio      bool
+	lastError     *ErrorPayload
 
 	transcriber stt.Transcriber
 	transcript  []FinalPayload
@@ -190,7 +189,7 @@ func (s *AppService) StartListening() string {
 		source.Stop()
 		return "idle"
 	}
-	s.sessionID = id
+
 	s.transcript = nil
 	if s.cancelAnswer != nil {
 		s.cancelAnswer()
@@ -324,11 +323,16 @@ func (s *AppService) startTranscription(ctx context.Context, id int) {
 		log.Printf("voicer: stt key source=%s", source)
 	}
 
-	recorder := stt.NewDeepgram(key,
-		stt.WithEndpoint(os.Getenv("VOICER_DEEPGRAM_URL")),
-		stt.WithLanguage(os.Getenv("VOICER_STT_LANGUAGE")),
-		stt.WithModel(os.Getenv("VOICER_STT_MODEL")),
-	)
+	var recorder stt.Transcriber
+	if os.Getenv("VOICER_STT_PROVIDER") == "aitunnel" {
+		recorder = stt.NewAITunnel(key, envOr("VOICER_STT_LANGUAGE", "ru"))
+	} else {
+		recorder = stt.NewDeepgram(key,
+			stt.WithEndpoint(os.Getenv("VOICER_DEEPGRAM_URL")),
+			stt.WithLanguage(os.Getenv("VOICER_STT_LANGUAGE")),
+			stt.WithModel(os.Getenv("VOICER_STT_MODEL")),
+		)
+	}
 	log.Printf("voicer: stt language=%q model=%q",
 		envOr("VOICER_STT_LANGUAGE", "ru"), envOr("VOICER_STT_MODEL", "nova-3"))
 	go func() {
@@ -517,61 +521,7 @@ func (s *AppService) SetExpanded(expanded bool) {
 // in-flight transcript, then the last finished utterance.
 func (s *AppService) Ask(input AskInput) {
 	question := strings.TrimSpace(input.Question)
-
 	s.mu.Lock()
-	session := s.sessionID
-	start := len(s.transcript) - answerTranscriptTurns
-	if start < 0 {
-		start = 0
-	}
-	turns := make([]string, 0, answerTranscriptTurns+1)
-	for _, entry := range s.transcript[start:] {
-		if text := strings.TrimSpace(entry.Text); text != "" {
-			turns = append(turns, text)
-		}
-	}
-	interim := strings.TrimSpace(s.interim)
-	s.mu.Unlock()
-
-	switch {
-	case question != "":
-		turns = append(turns, question)
-	case interim != "":
-		question = interim
-		turns = append(turns, interim)
-	case len(turns) > 0:
-		question = turns[len(turns)-1]
-	}
-
-	if len(turns) == 0 {
-		s.emitLLMError(&llm.Error{
-			Code:    llm.CodeNoQuestion,
-			Message: "Пока нет вопроса: включи «Слушать» или введи вопрос вручную.",
-		})
-		return
-	}
-
-	cfg, err := llm.Resolve(s.llmLookup())
-	if err != nil {
-		s.emitLLMError(err)
-		return
-	}
-	provider := cfg.NewProvider()
-
-	profile := s.currentContext()
-	system, user := prompt.Build(prompt.Context{
-		Topic:        firstNonEmpty(input.Topic, profile.Topic),
-		Skills:       firstNonEmpty(input.Skills, profile.Skills),
-		CustomPrompt: firstNonEmpty(input.Prompt, profile.CustomPrompt),
-		Language:     firstNonEmpty(input.Language, profile.Language),
-		Style:        firstNonEmpty(input.Style, profile.Style),
-	}, turns)
-
-	s.mu.Lock()
-	if session != s.sessionID {
-		s.mu.Unlock()
-		return
-	}
 	if s.cancelAnswer != nil {
 		s.cancelAnswer()
 	}
@@ -580,71 +530,151 @@ func (s *AppService) Ask(input AskInput) {
 	id := s.answerID
 	s.cancelAnswer = cancel
 	s.answering = true
+	pending, canFlush := s.transcriber.(interface{ Flush(context.Context) error })
 	s.mu.Unlock()
-
+	// Only typed questions need an extra line; transcript events already rendered speech.
 	emit("answer:start", question)
 	emit("state", "answering")
-
-	go func() {
-		var answer strings.Builder
-		failed := false
-
-		defer func() {
-			s.mu.Lock()
-			// A newer Ask() may have replaced this stream; only the latest
-			// request is allowed to clear state and emit answer:done.
-			if s.answerID != id {
-				s.mu.Unlock()
+	prepare := func() {
+		if canFlush && question == "" {
+			wait, stop := context.WithTimeout(ctx, 25*time.Second)
+			err := pending.Flush(wait)
+			stop()
+			if err != nil {
+				if s.isCurrentAnswer(id) && ctx.Err() == nil {
+					s.emitLLMError(fmt.Errorf("не удалось получить последнюю реплику: %w", err))
+				}
+				s.finishAnswer(id, "")
 				return
 			}
-			s.answering = false
-			s.cancelAnswer = nil
-			s.mu.Unlock()
-			if answer.Len() > 0 {
-				log.Printf("voicer: answer ready (%d chars)", answer.Len())
+		}
+		if !s.isCurrentAnswer(id) || ctx.Err() != nil {
+			s.finishAnswer(id, "")
+			return
+		}
+		s.mu.Lock()
+		start := len(s.transcript) - answerTranscriptTurns
+		if start < 0 {
+			start = 0
+		}
+		turns := make([]string, 0, answerTranscriptTurns+1)
+		for _, entry := range s.transcript[start:] {
+			if text := strings.TrimSpace(entry.Text); text != "" {
+				turns = append(turns, text)
 			}
-			emit("answer:done", answer.String())
-			s.emitState()
-		}()
+		}
+		interim := strings.TrimSpace(s.interim)
+		s.mu.Unlock()
 
-		deltas, err := provider.Stream(ctx, llm.Request{
-			System: system,
-			Messages: []llm.Message{
-				{Role: "user", Content: user},
-			},
-			MaxTokens:   answerMaxTokens,
-			Temperature: answerTemperature,
-		})
-		if err != nil {
-			if s.isCurrentAnswer(id) {
-				s.emitLLMError(err)
-			}
+		if interim != "" && (!canFlush || question != "") {
+			turns = append(turns, interim)
+		}
+		if len(turns) > answerTranscriptTurns {
+			turns = turns[len(turns)-answerTranscriptTurns:]
+		}
+		if question != "" {
+			turns = append(turns, question)
+		}
+		if len(turns) == 0 {
+			s.emitLLMError(&llm.Error{
+				Code:    llm.CodeNoQuestion,
+				Message: "Пока нет вопроса: включи «Слушать» или введи вопрос вручную.",
+			})
+			s.finishAnswer(id, "")
 			return
 		}
 
-		for delta := range deltas {
-			if !s.isCurrentAnswer(id) {
+		cfg, err := llm.Resolve(s.llmLookup())
+		if err != nil {
+			s.emitLLMError(err)
+			s.finishAnswer(id, "")
+			return
+		}
+		provider := cfg.NewProvider()
+
+		profile := s.currentContext()
+		system, user := prompt.Build(prompt.Context{
+			Topic:        firstNonEmpty(input.Topic, profile.Topic),
+			Skills:       firstNonEmpty(input.Skills, profile.Skills),
+			CustomPrompt: firstNonEmpty(input.Prompt, profile.CustomPrompt),
+			Language:     firstNonEmpty(input.Language, profile.Language),
+			Style:        firstNonEmpty(input.Style, profile.Style),
+		}, turns)
+
+		if question != "" {
+			user += "\nПриоритет имеет явно введённый запрос в последней строке списка."
+		}
+		if !s.isCurrentAnswer(id) || ctx.Err() != nil {
+			s.finishAnswer(id, "")
+			return
+		}
+		go func() {
+			var answer strings.Builder
+			failed := false
+			defer func() { s.finishAnswer(id, answer.String()) }()
+			deltas, err := provider.Stream(ctx, llm.Request{
+				System: system,
+				Messages: []llm.Message{
+					{Role: "user", Content: user},
+				},
+				MaxTokens:   answerMaxTokens,
+				Temperature: answerTemperature,
+			})
+			if err != nil {
+				if s.isCurrentAnswer(id) {
+					s.emitLLMError(err)
+				}
 				return
 			}
-			if delta.Err != nil {
-				failed = true
-				s.emitLLMError(delta.Err)
-				break
-			}
-			if delta.Text == "" {
-				continue
-			}
-			answer.WriteString(delta.Text)
-			emit("answer:delta", delta.Text)
-		}
 
-		if !failed && answer.Len() == 0 && ctx.Err() == nil {
-			s.emitLLMError(&llm.Error{
-				Code:    llm.CodeStreamFailed,
-				Message: "Провайдер вернул пустой ответ.",
-			})
-		}
-	}()
+			for delta := range deltas {
+				if !s.isCurrentAnswer(id) {
+					return
+				}
+				if delta.Err != nil {
+					failed = true
+					s.emitLLMError(delta.Err)
+					break
+				}
+				if delta.Text == "" {
+					continue
+				}
+				answer.WriteString(delta.Text)
+				emit("answer:delta", delta.Text)
+			}
+
+			if !failed && answer.Len() == 0 && ctx.Err() == nil {
+				s.emitLLMError(&llm.Error{
+					Code:    llm.CodeStreamFailed,
+					Message: "Провайдер вернул пустой ответ.",
+				})
+			}
+		}()
+	}
+	if canFlush && question == "" {
+		go prepare()
+	} else {
+		prepare()
+	}
+}
+
+func (s *AppService) finishAnswer(id int, answer string) {
+	s.mu.Lock()
+	if s.answerID != id {
+		s.mu.Unlock()
+		return
+	}
+	if s.cancelAnswer != nil {
+		s.cancelAnswer()
+	}
+	s.answering = false
+	s.cancelAnswer = nil
+	s.mu.Unlock()
+	if answer != "" {
+		log.Printf("voicer: answer ready (%d bytes)", len(answer))
+	}
+	emit("answer:done", answer)
+	s.emitState()
 }
 
 func (s *AppService) isCurrentAnswer(id int) bool {

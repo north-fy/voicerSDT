@@ -228,8 +228,9 @@ func (s *AppService) DeleteKey(name string) error {
 
 // KeysStatus reports which keys are available and where they come from.
 func (s *AppService) KeysStatus() KeysStatusPayload {
+	key, source := s.deepgramKey()
 	return KeysStatusPayload{
-		Deepgram:  s.keyStatus(keyDeepgram),
+		Deepgram:  KeyStatus{Present: key != "", Source: source},
 		OpenAI:    s.keyStatus(keyOpenAI),
 		Anthropic: s.keyStatus(keyAnthropic),
 		Gemini:    s.keyStatus(keyGemini),
@@ -263,6 +264,9 @@ func (s *AppService) getSecret(account string) (string, string) {
 
 // deepgramKey resolves the STT key.
 func (s *AppService) deepgramKey() (string, string) {
+	if os.Getenv("VOICER_STT_PROVIDER") == "aitunnel" {
+		return strings.TrimSpace(os.Getenv("AITUNNEL_STT_API_KEY")), "env"
+	}
 	return s.getSecret(keyDeepgram)
 }
 

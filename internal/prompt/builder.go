@@ -23,8 +23,7 @@ const (
 )
 
 // Build returns the system prompt and the user message for the transcript tail.
-// turns are interviewer utterances in chronological order; the last one is
-// treated as the question to answer.
+// Turns are chronological and may include fragments of the same question.
 func Build(ctx Context, turns []string) (system, user string) {
 	topic := strings.TrimSpace(ctx.Topic)
 	if topic == "" {
@@ -71,7 +70,7 @@ func Build(ctx Context, turns []string) (system, user string) {
 
 	var b strings.Builder
 	b.WriteString("Ниже — последние реплики собеседования (по порядку). ")
-	b.WriteString("Последняя реплика — вопрос, на который нужно ответить.\n\n")
+	b.WriteString("Найди последний содержательный вопрос или просьбу. Объедини его части, если он разбит между репликами. Учитывай предыдущие фразы для контекста и уточнений. Игнорируй завершающие слова-паразиты и подтверждения. Учитывай смысл даже без вопросительного знака. Если вопрос неясен, попроси уточнить.\n\n")
 	for i, turn := range cleaned {
 		fmt.Fprintf(&b, "%d. %s\n", i+1, turn)
 	}
