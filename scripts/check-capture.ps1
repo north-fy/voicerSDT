@@ -16,6 +16,24 @@ public class VoicerWindowProbe {
  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out Rect r);
  struct Rect {public int l,t,r,b;}
  [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
+ // Wails registers its first tray item with ID 1 on a message-only window.
+ [StructLayout(LayoutKind.Sequential)]
+ struct Icon {public int size; public IntPtr hwnd; public uint id; public Guid guid;}
+ [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref Icon key, [Out] int[] rect);
+ [DllImport("user32.dll")] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);
+ public static IntPtr Tray(uint pid) {
+    IntPtr h=IntPtr.Zero;
+    while ((h=FindWindowEx(new IntPtr(-3),h,null,null))!=IntPtr.Zero) {
+        uint id;
+        GetWindowThreadProcessId(h,out id);
+        if(id==pid && Present(h)) return h;
+    }
+    return IntPtr.Zero;
+ }
+ public static bool Present(IntPtr h) {
+    Icon k=new Icon{size=Marshal.SizeOf(typeof(Icon)),hwnd=h,id=1};
+    return Shell_NotifyIconGetRect(ref k,new int[4])>=0;
+ }
  public static IntPtr Window, Dispatcher;
  public static int X,Y,W,H;
  public static void Find(uint pid) {
@@ -53,6 +71,8 @@ try {
     Start-Sleep -Seconds 5
     [VoicerWindowProbe]::Find($process.Id)
     if (![VoicerWindowProbe]::IsWindowVisible([VoicerWindowProbe]::Window)) { throw 'Startup failed' }
+    $tray = [VoicerWindowProbe]::Tray($process.Id)
+    if (!$tray) { throw 'Tray icon not registered' }
     $form = [Windows.Forms.Form]::new()
     $form.FormBorderStyle = 'None'
     $form.ShowInTaskbar = $false
@@ -80,6 +100,19 @@ try {
             }
         } finally { $graphics.Dispose(); $bmp.Dispose() }
         Write-Output "Pass $step (visible=$visible)"
+        if ($step -eq 1) {
+            # A second launch must restore the protected overlay without replacing the icon.
+            $copies = 1..4 | ForEach-Object { [Diagnostics.Process]::Start($start) }
+            foreach ($copy in $copies) {
+                try {
+                    if (!$copy.WaitForExit(5000) -or $copy.ExitCode -ne 0) { throw 'Duplicate process failed to exit' }
+                } finally { $copy.Dispose() }
+            }
+            if ($process.HasExited -or [VoicerWindowProbe]::Tray($process.Id) -ne $tray) {
+                throw 'Original tray icon was lost'
+            }
+            continue
+        }
         # WM_HOTKEY for the first registered shortcut (toggle), only in this test process.
         if ($step -lt 6 -and ![VoicerWindowProbe]::PostMessage([VoicerWindowProbe]::Dispatcher,0x0312,[IntPtr]::Zero,[IntPtr]::Zero)) {
             throw 'Cannot toggle overlay'
@@ -89,8 +122,11 @@ try {
     if ($form) { $form.Dispose() }
     $null = [VoicerWindowProbe]::SetThreadDpiAwarenessContext($dpi)
     if (!$process.HasExited) {
-        $null = $process.CloseMainWindow()
-        if (!$process.WaitForExit(3000)) { $process.Kill() }
+        # CloseMainWindow misses a hidden overlay. WM_CLOSE lets Wails remove the tray icon.
+        [VoicerWindowProbe]::Find($process.Id)
+        $null = [VoicerWindowProbe]::PostMessage([VoicerWindowProbe]::Window,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)
+        if (!$process.WaitForExit(8000)) { throw 'Voicer did not shut down normally' }
     }
     $process.Dispose()
+    if ($tray -and [VoicerWindowProbe]::Present($tray)) { throw "Tray icon survived exit" }
 }
