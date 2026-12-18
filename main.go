@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/north/voicer/internal/services"
@@ -59,6 +60,7 @@ func main() {
 	overlay := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:                     "overlay",
 		Title:                    "Voicer",
+		Hidden:                   runtime.GOOS == "windows",
 		Width:                    380,
 		Height:                   560,
 		MinWidth:                 380,
@@ -108,17 +110,23 @@ func main() {
 		positionOverlay()
 	}()
 
+	showOverlay := func() {
+		if !showProtected(overlay) {
+			log.Print("voicer: capture exclusion unavailable, keeping overlay hidden")
+			app.Dialog.Error().SetMessage("Windows не подтвердила защиту от захвата экрана. Панель скрыта. Нужна Windows 10 версии 2004 или новее.").Show()
+		}
+	}
 	toggleOverlay := func() {
 		if overlay.IsVisible() {
 			overlay.Hide()
 			return
 		}
-		overlay.Show()
+		showOverlay()
 	}
 
 	showSettings := func() {
 		app.Event.Emit("ui:view", "settings")
-		overlay.Show()
+		showOverlay()
 	}
 
 	// Menu bar tray.
@@ -138,7 +146,7 @@ func main() {
 		showSettings()
 	})
 	trayMenu.Add("Ответить").OnClick(func(*application.Context) {
-		overlay.Show()
+		showOverlay()
 		appService.Ask(services.AskInput{})
 	})
 	trayMenu.AddSeparator()
@@ -161,14 +169,18 @@ func main() {
 		appService.ToggleListening()
 	})
 	registerShortcut("CmdOrCtrl+Shift+A", func() {
-		overlay.Show()
+		showOverlay()
 		appService.Ask(services.AskInput{})
 	})
 
 	// Development helpers: start capture and/or ask a question from the
 	// current transcript without touching the hotkeys, so the full pipeline can
 	// be verified from a terminal.
+	var initialShow sync.Once
 	overlay.OnWindowEvent(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
+		if runtime.GOOS == "windows" {
+			initialShow.Do(showOverlay)
+		}
 		if os.Getenv("VOICER_AUTOSTART_LISTEN") == "1" {
 			go appService.StartListening()
 		}
