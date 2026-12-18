@@ -84,6 +84,7 @@ type AppService struct {
 	settings      settings.Settings
 	secrets       secrets.Store
 
+	sessionID    int
 	listening    bool
 	listenID     int
 	cancelListen context.CancelFunc
@@ -189,6 +190,14 @@ func (s *AppService) StartListening() string {
 		source.Stop()
 		return "idle"
 	}
+	s.sessionID = id
+	s.transcript = nil
+	if s.cancelAnswer != nil {
+		s.cancelAnswer()
+	}
+	s.answerID++
+	s.answering = false
+	s.cancelAnswer = nil
 	s.listening = true
 	s.cancelListen = cancel
 	s.level = 0
@@ -200,6 +209,7 @@ func (s *AppService) StartListening() string {
 	s.sttMessage = ""
 	s.mu.Unlock()
 
+	emit("session:started", id)
 	log.Printf("voicer: listening started")
 	s.emitState()
 	s.emitLevel(0)
@@ -379,7 +389,7 @@ func (s *AppService) handleTranscriptEvent(id int, ev stt.Event) {
 		emit("transcript:partial", PartialPayload{})
 		return
 	}
-	log.Printf("voicer: transcript: %s", text)
+	log.Printf("voicer: transcript received (%d bytes)", len(text))
 	emit("transcript:final", entry)
 	emit("transcript:partial", PartialPayload{})
 }
@@ -509,6 +519,7 @@ func (s *AppService) Ask(input AskInput) {
 	question := strings.TrimSpace(input.Question)
 
 	s.mu.Lock()
+	session := s.sessionID
 	start := len(s.transcript) - answerTranscriptTurns
 	if start < 0 {
 		start = 0
@@ -540,7 +551,7 @@ func (s *AppService) Ask(input AskInput) {
 		return
 	}
 
-	cfg, err := llm.Resolve(s.llmGetenv)
+	cfg, err := llm.Resolve(s.llmLookup())
 	if err != nil {
 		s.emitLLMError(err)
 		return
@@ -557,6 +568,10 @@ func (s *AppService) Ask(input AskInput) {
 	}, turns)
 
 	s.mu.Lock()
+	if session != s.sessionID {
+		s.mu.Unlock()
+		return
+	}
 	if s.cancelAnswer != nil {
 		s.cancelAnswer()
 	}
@@ -586,7 +601,7 @@ func (s *AppService) Ask(input AskInput) {
 			s.cancelAnswer = nil
 			s.mu.Unlock()
 			if answer.Len() > 0 {
-				log.Printf("voicer: answer ready (%d chars): %.120s", answer.Len(), answer.String())
+				log.Printf("voicer: answer ready (%d chars)", answer.Len())
 			}
 			emit("answer:done", answer.String())
 			s.emitState()
@@ -601,7 +616,9 @@ func (s *AppService) Ask(input AskInput) {
 			Temperature: answerTemperature,
 		})
 		if err != nil {
-			s.emitLLMError(err)
+			if s.isCurrentAnswer(id) {
+				s.emitLLMError(err)
+			}
 			return
 		}
 
@@ -654,7 +671,7 @@ func (s *AppService) emitLLMError(err error) {
 
 // LLMStatus reports the resolved provider for the settings UI.
 func (s *AppService) LLMStatus() LLMStatusPayload {
-	status := llm.CurrentStatus(s.llmGetenv)
+	status := llm.CurrentStatus(s.llmLookup())
 	return LLMStatusPayload{
 		Provider:   status.Provider,
 		Model:      status.Model,

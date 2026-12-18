@@ -1,4 +1,7 @@
 import {useEffect, useRef, useState} from 'react'
+import {ErrorBanner} from './ErrorBanner'
+import {LevelBars} from './LevelBars'
+import {ProviderFields, useProviderSettings} from './ProviderFields'
 import {Events, Window} from '@wailsio/runtime'
 import {AppService} from '../bindings/github.com/north/voicer/internal/services'
 import type {
@@ -17,6 +20,7 @@ import {
   AnswerStart,
   AudioLevel,
   Error as ErrorEvent,
+  SessionStarted,
   State as StateEvent,
   SttStatus,
   TranscriptFinal,
@@ -42,67 +46,9 @@ const sttStateLabels: Record<string, string> = {
   error: 'ошибка',
 }
 
-const isSTTError = (code: string) => code.startsWith('stt_')
-const isLLMError = (code: string) => code.startsWith('llm_')
-
-function errorTitle(payload: ErrorPayload): string {
-  if (isSTTError(payload.code)) {
-    return 'Транскрипция недоступна'
-  }
-  if (isLLMError(payload.code)) {
-    return payload.code === 'llm_no_question' ? 'Некуда отвечать' : 'LLM недоступна'
-  }
-  return 'Захват звука не запустился'
-}
-
-function errorText(payload: ErrorPayload): string {
-  switch (payload.code) {
-    case 'screen_recording_denied':
-      return 'Нет доступа к записи системного звука. Выдай Voicer разрешение Screen & System Audio Recording и перезапусти приложение.'
-    case 'stt_key_missing':
-      return 'Ключ Deepgram не задан. Захват звука работает, но речь не распознаётся.'
-    case 'stt_auth_failed':
-      return 'Deepgram отклонил ключ. Проверь его в настройках Voicer и перезапусти приложение.'
-    case 'llm_key_missing':
-      return 'Ключ LLM не задан. Транскрипт работает, но ответить пока некому.'
-    case 'llm_auth_failed':
-      return 'Провайдер LLM отклонил ключ. Проверь его в настройках Voicer и перезапусти приложение.'
-    default:
-      return payload.message
-  }
-}
-
-function errorHint(payload: ErrorPayload): string | null {
-  switch (payload.code) {
-    case 'screen_recording_denied':
-      return 'System Settings → Privacy & Security → Screen & System Audio Recording.'
-    case 'stt_key_missing':
-    case 'stt_auth_failed':
-      return 'Открой настройки Voicer → Deepgram и сохрани ключ. Переменная DEEPGRAM_API_KEY тоже работает.'
-    case 'llm_key_missing':
-    case 'llm_auth_failed':
-      return 'Открой настройки Voicer → LLM и сохрани ключ провайдера. .env.local тоже работает.'
-    default:
-      return null
-  }
-}
-
 const dragStyle = {'--wails-draggable': 'drag'} as React.CSSProperties
 
-const levelWeights = [0.45, 0.85, 1, 0.62]
 
-function LevelBars({level, live}: { level: number; live: boolean }) {
-  return (
-    <span className={`level ${live ? 'is-live' : ''}`} aria-hidden="true">
-      {levelWeights.map((weight, index) => (
-        <i
-          key={index}
-          style={live ? {height: `${3 + Math.round(level * 15 * weight)}px`} : undefined}
-        />
-      ))}
-    </span>
-  )
-}
 
 function App() {
   const [expanded, setExpanded] = useState(true)
@@ -130,16 +76,14 @@ function App() {
   const [prompt, setPrompt] = useState('Отвечай как практикующий инженер, кратко и по делу.')
   const [language, setLanguage] = useState('ru')
   const [style, setStyle] = useState('кратко, структурированно, готовыми к произнесению фразами')
-  const [provider, setProvider] = useState('')
-  const [model, setModel] = useState('')
-  const [baseUrl, setBaseUrl] = useState('')
+  const providerSettings = useProviderSettings()
+  const {provider, model, baseUrl, llmDraft, setLlmDraft, loadProvider} = providerSettings
   const [presets, setPresets] = useState<PresetPayload[]>([])
   const [selectedPreset, setSelectedPreset] = useState('')
   const [presetName, setPresetName] = useState('')
 
   // Key management and settings feedback.
   const [deepgramDraft, setDeepgramDraft] = useState('')
-  const [llmDraft, setLlmDraft] = useState('')
   const [keyBusy, setKeyBusy] = useState('')
   const [keyMessage, setKeyMessage] = useState('')
   const [settingsSaved, setSettingsSaved] = useState(false)
@@ -153,9 +97,7 @@ function App() {
     setPrompt(cfg.context?.prompt ?? '')
     setLanguage(cfg.context?.language || 'ru')
     setStyle(cfg.context?.style ?? '')
-    setProvider(cfg.provider ?? '')
-    setModel(cfg.model ?? '')
-    setBaseUrl(cfg.baseUrl ?? '')
+    loadProvider(cfg)
     setPresets(cfg.presets ?? [])
   }
 
@@ -192,6 +134,16 @@ function App() {
   }
 
   useEffect(() => {
+    let restoreTranscript = true
+    const offSession = Events.On(SessionStarted, () => {
+      restoreTranscript = false
+      setTurns([])
+      setInterim('')
+      setInput('')
+      setAnswer('')
+      setAnswering(false)
+      setAudioError(null)
+    })
     const offState = Events.On(StateEvent, (event) => {
       setSessionState(event.data)
       void AppService.CaptureActive().then(setCaptureActive)
@@ -267,7 +219,7 @@ function App() {
     void AppService.State().then(setSessionState)
     void AppService.CaptureActive().then(setCaptureActive)
     void AppService.Transcript().then((items) => {
-      if (items && items.length > 0) {
+      if (restoreTranscript && items && items.length > 0) {
         setTurns(items.map((item) => ({role: 'interviewer' as const, text: item.text})))
       }
     })
@@ -287,6 +239,8 @@ function App() {
     refreshKeys()
 
     return () => {
+      restoreTranscript = false
+      offSession()
       offState()
       offStart()
       offDelta()
@@ -581,34 +535,9 @@ function App() {
         </header>
 
         {audioError && (
-          <div className="error-banner">
-            <div className="error-body">
-              <strong>{errorTitle(audioError)}</strong>
-              <p>{errorText(audioError)}</p>
-              {errorHint(audioError) && (
-                <p className="error-hint">{errorHint(audioError)}</p>
-              )}
-            </div>
-            <div className="error-actions">
-              {audioError.code === 'screen_recording_denied' && (
-                <button className="ghost-btn" onClick={openAudioSettings}>
-                  Настройки macOS
-                </button>
-              )}
-              {sessionState !== 'listening' && !isLLMError(audioError.code) && (
-                <button className="primary-btn" onClick={toggleListening} disabled={busy}>
-                  {busy ? 'Запуск…' : 'Повторить'}
-                </button>
-              )}
-              <button className="icon-btn" title="Закрыть" onClick={() => setAudioError(null)}>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-                     strokeLinecap="round" strokeLinejoin="round">
-                  <line x1="18" y1="6" x2="6" y2="18"/>
-                  <line x1="6" y1="6" x2="18" y2="18"/>
-                </svg>
-              </button>
-            </div>
-          </div>
+          <ErrorBanner audioError={audioError} sessionState={sessionState} busy={busy}
+                       openAudioSettings={openAudioSettings} toggleListening={toggleListening}
+                       dismiss={() => setAudioError(null)}/>
         )}
 
         {view === 'assistant' ? (
@@ -805,33 +734,7 @@ function App() {
             {settingsError && <p className="settings-error">{settingsError}</p>}
 
             <h2>LLM</h2>
-            <label>
-              Провайдер
-              <select value={provider} onChange={(event) => setProvider(event.target.value)}>
-                <option value="">авто — по найденному ключу</option>
-                <option value="openai">OpenAI / совместимый</option>
-                <option value="anthropic">Anthropic</option>
-                <option value="gemini">Gemini</option>
-              </select>
-            </label>
-            <div className="settings-grid">
-              <label>
-                Модель
-                <input
-                  placeholder="по умолчанию"
-                  value={model}
-                  onChange={(event) => setModel(event.target.value)}
-                />
-              </label>
-              <label>
-                Base URL
-                <input
-                  placeholder="по умолчанию"
-                  value={baseUrl}
-                  onChange={(event) => setBaseUrl(event.target.value)}
-                />
-              </label>
-            </div>
+            <ProviderFields settings={providerSettings}/>
 
             <section className="permission-card">
               <div className="permission-head">

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"strconv"
 	"strings"
@@ -40,11 +41,12 @@ type PresetPayload struct {
 
 // SettingsPayload is the full settings document returned to the UI.
 type SettingsPayload struct {
-	Context  ContextPayload  `json:"context"`
-	Presets  []PresetPayload `json:"presets"`
-	Provider string          `json:"provider"`
-	Model    string          `json:"model"`
-	BaseURL  string          `json:"baseUrl"`
+	Profiles map[string]settings.LLM `json:"profiles"`
+	Context  ContextPayload          `json:"context"`
+	Presets  []PresetPayload         `json:"presets"`
+	Provider string                  `json:"provider"`
+	Model    string                  `json:"model"`
+	BaseURL  string                  `json:"baseUrl"`
 }
 
 // SettingsInput is the editable part of the settings document.
@@ -84,6 +86,9 @@ func (s *AppService) SaveSettings(input SettingsInput) (SettingsPayload, error) 
 		return SettingsPayload{}, fmt.Errorf("unknown LLM provider %q (use openai, anthropic or gemini)", input.Provider)
 	}
 
+	if provider == "" && (strings.TrimSpace(input.BaseURL) != "" || strings.TrimSpace(input.Model) != "") {
+		return SettingsPayload{}, errors.New("для своей модели или Base URL выбери провайдера")
+	}
 	ctx := settings.Context{
 		Topic:        strings.TrimSpace(input.Context.Topic),
 		Skills:       strings.TrimSpace(input.Context.Skills),
@@ -100,6 +105,7 @@ func (s *AppService) SaveSettings(input SettingsInput) (SettingsPayload, error) 
 
 	s.mu.Lock()
 	cfg := s.settings
+	cfg.Profiles = providerProfiles(cfg)
 	cfg.Context = ctx
 	cfg.LLM = settings.LLM{
 		Provider: provider,
@@ -260,28 +266,34 @@ func (s *AppService) deepgramKey() (string, string) {
 	return s.getSecret(keyDeepgram)
 }
 
-// llmGetenv adapts persisted settings and Keychain keys to the environment
-// lookup that package llm expects. Explicit environment variables still win,
-// which keeps scripts and fake providers usable in development.
-func (s *AppService) llmGetenv(name string) string {
-	if value := strings.TrimSpace(os.Getenv(name)); value != "" {
-		return value
+// Resolve all fields from one snapshot even if settings change during a Keychain lookup.
+func (s *AppService) llmLookup() func(string) string {
+	cfg := s.currentLLM()
+	provider := strings.ToLower(envOr("VOICER_LLM_PROVIDER", cfg.Provider))
+	return func(name string) string {
+		if account, ok := accountForEnv(name); ok {
+			value, _ := s.getSecret(account)
+			return value
+		}
+		switch name {
+		case "VOICER_LLM_PROVIDER":
+			return provider
+		case "VOICER_LLM_MODEL", "VOICER_LLM_BASE_URL":
+			if value := strings.TrimSpace(os.Getenv(name)); value != "" &&
+				(name != "VOICER_LLM_BASE_URL" || strings.TrimSpace(os.Getenv("VOICER_LLM_PROVIDER")) != "") {
+				return value
+			}
+			// Never reuse a saved endpoint with an auto-selected or overridden provider.
+			if provider == "" || provider != cfg.Provider {
+				return ""
+			}
+			if name == "VOICER_LLM_MODEL" {
+				return cfg.Model
+			}
+			return cfg.BaseURL
+		}
+		return ""
 	}
-
-	switch name {
-	case "VOICER_LLM_PROVIDER":
-		return s.currentLLM().Provider
-	case "VOICER_LLM_MODEL":
-		return s.currentLLM().Model
-	case "VOICER_LLM_BASE_URL":
-		return s.currentLLM().BaseURL
-	}
-
-	if account, ok := accountForEnv(name); ok {
-		value, _ := s.getSecret(account)
-		return value
-	}
-	return ""
 }
 
 func (s *AppService) currentLLM() settings.LLM {
@@ -296,6 +308,17 @@ func (s *AppService) currentContext() settings.Context {
 	return s.settings.Context
 }
 
+// Copy on write so a failed save never modifies the live configuration.
+// Include the active profile to migrate pre-profile settings transparently.
+func providerProfiles(cfg settings.Settings) map[string]settings.LLM {
+	profiles := make(map[string]settings.LLM)
+	maps.Copy(profiles, cfg.Profiles)
+	if cfg.LLM.Provider != "" {
+		profiles[cfg.LLM.Provider] = cfg.LLM
+	}
+	return profiles
+}
+
 func settingsPayload(cfg settings.Settings) SettingsPayload {
 	presets := make([]PresetPayload, 0, len(cfg.Presets))
 	for _, preset := range cfg.Presets {
@@ -308,6 +331,7 @@ func settingsPayload(cfg settings.Settings) SettingsPayload {
 	return SettingsPayload{
 		Context:  contextPayload(cfg.Context),
 		Presets:  presets,
+		Profiles: providerProfiles(cfg),
 		Provider: cfg.LLM.Provider,
 		Model:    cfg.LLM.Model,
 		BaseURL:  cfg.LLM.BaseURL,

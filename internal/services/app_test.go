@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/north/voicer/internal/audio"
 	"github.com/north/voicer/internal/llm"
 	"github.com/north/voicer/internal/stt"
 )
@@ -288,6 +289,7 @@ func TestAskStreamsAnswerFromFakeProvider(t *testing.T) {
 func TestAskUsesInterimWhenTranscriptEmpty(t *testing.T) {
 	clearLLMEnv(t)
 	t.Setenv("OPENAI_API_KEY", "test-key")
+	t.Setenv("VOICER_LLM_PROVIDER", "openai")
 	t.Setenv("VOICER_LLM_BASE_URL", "http://127.0.0.1:1")
 
 	s := NewAppService()
@@ -303,5 +305,39 @@ func TestAskUsesInterimWhenTranscriptEmpty(t *testing.T) {
 	last := s.LastError()
 	if last == nil || last.Code == llm.CodeNoQuestion {
 		t.Fatalf("last error = %+v, want a stream/connect error", last)
+	}
+}
+
+type sessionSource struct{ err error }
+
+func (f sessionSource) Start(context.Context, func([]byte, float64)) error { return f.err }
+func (sessionSource) Stop()                                                {}
+func (sessionSource) Devices() ([]audio.Device, error)                     { return nil, nil }
+
+func TestSessionBoundary(t *testing.T) {
+	t.Setenv("DEEPGRAM_API_KEY", "")
+	s, _, _ := newConfigService(t)
+	s.transcript = []FinalPayload{{Text: "old"}}
+	s.interim = "partial"
+	s.source = sessionSource{err: context.Canceled}
+	s.StartListening()
+	if len(s.Transcript()) != 1 {
+		t.Fatal("failed start erased previous conversation")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.cancelAnswer = cancel
+	s.answering = true
+	s.source = sessionSource{}
+	s.StartListening()
+	defer s.StopListening()
+	if len(s.Transcript()) != 0 || s.Interim() != "" || s.answering || ctx.Err() == nil {
+		t.Fatal("previous conversation survived restart")
+	}
+	s.transcript = []FinalPayload{{Text: "new"}}
+	s.StartListening()
+	s.StopListening()
+	if len(s.Transcript()) != 1 {
+		t.Fatal("duplicate start or stop erased current conversation")
 	}
 }
