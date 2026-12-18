@@ -87,7 +87,7 @@ func (s *AppService) SaveSettings(input SettingsInput) (SettingsPayload, error) 
 	}
 
 	if provider == "" && (strings.TrimSpace(input.BaseURL) != "" || strings.TrimSpace(input.Model) != "") {
-		return SettingsPayload{}, errors.New("Для своей модели или Base URL выбери провайдера")
+		return SettingsPayload{}, errors.New("для своей модели или Base URL выбери провайдера")
 	}
 	ctx := settings.Context{
 		Topic:        strings.TrimSpace(input.Context.Topic),
