@@ -4,6 +4,7 @@ import (
 	"embed"
 	"log"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -69,6 +70,7 @@ func main() {
 		BackgroundType:           application.BackgroundTypeTransparent,
 		BackgroundColour:         application.NewRGBA(0, 0, 0, 0),
 		ContentProtectionEnabled: true,
+		Windows:                  application.WindowsWindow{DisableFramelessWindowDecorations: true},
 		Mac: application.MacWindow{
 			// An NSPanel is the least intrusive overlay: it can float above
 			// fullscreen calls without becoming the active application.
@@ -122,7 +124,11 @@ func main() {
 	// Menu bar tray.
 	tray := app.SystemTray.New()
 	// A template icon lets macOS tint the glyph for light and dark menu bars.
-	tray.SetTemplateIcon(trayIcon)
+	if runtime.GOOS == "windows" {
+		tray.SetIcon(trayIcon)
+	} else {
+		tray.SetTemplateIcon(trayIcon)
+	}
 	tray.SetTooltip("Voicer")
 	trayMenu := app.Menu.New()
 	trayMenu.Add("Показать / скрыть").OnClick(func(*application.Context) {
