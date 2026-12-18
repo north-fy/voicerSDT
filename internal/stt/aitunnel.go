@@ -249,7 +249,7 @@ func (t *AITunnel) transcribe(ctx context.Context, pcm []byte) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("Nova-3: %w", err)
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("Nova-3: HTTP %d", res.StatusCode)
 	}

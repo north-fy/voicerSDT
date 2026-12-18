@@ -23,7 +23,11 @@ func TestAITunnelPhrases(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		defer f.Close()
+		defer func() {
+			if err := f.Close(); err != nil {
+				t.Error(err)
+			}
+		}()
 		b, err := io.ReadAll(f)
 		if err != nil || len(b) != 44+2*audio.ChunkBytes || string(b[:4]) != "RIFF" || binary.LittleEndian.Uint32(b[24:]) != 16000 || binary.LittleEndian.Uint32(b[40:]) != 2*audio.ChunkBytes {
 			t.Errorf("invalid WAV: %d bytes", len(b))

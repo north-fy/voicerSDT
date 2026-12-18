@@ -542,7 +542,7 @@ func (s *AppService) Ask(input AskInput) {
 			stop()
 			if err != nil {
 				if s.isCurrentAnswer(id) && ctx.Err() == nil {
-					s.emitLLMError(fmt.Errorf("Не удалось получить последнюю реплику: %w", err))
+					s.emitLLMError(fmt.Errorf("не удалось получить последнюю реплику: %w", err))
 				}
 				s.finishAnswer(id, "")
 				return
