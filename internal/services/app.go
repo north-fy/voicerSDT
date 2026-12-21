@@ -79,8 +79,10 @@ const (
 // It owns the capture session, the Deepgram stream, the transcript cache and
 // the streaming LLM answer.
 type AppService struct {
-	mu sync.Mutex
+	mu        sync.Mutex
+	accountMu sync.Mutex
 
+	documents     []prompt.Document
 	settingsStore *settings.Store
 	settings      settings.Settings
 	secrets       secrets.Store
@@ -111,6 +113,9 @@ func NewAppService() *AppService {
 	if err != nil {
 		log.Printf("voicer: settings directory: %v", err)
 		store = settings.NewStoreAt(filepath.Join(os.TempDir(), "voicer"))
+	}
+	if cloudURL != "" {
+		return newAppService(store, secrets.NewKeychain())
 	}
 	return newAppService(store, secrets.NewStoreFromEnv())
 }
@@ -156,6 +161,19 @@ func (s *AppService) stateLocked() string {
 // StartListening starts macOS system audio capture and blocks until audio is
 // flowing or the attempt fails. On failure the UI receives an `error` event.
 func (s *AppService) StartListening() string {
+	if cloudURL != "" {
+		s.accountMu.Lock()
+		defer s.accountMu.Unlock()
+		a := s.Account()
+		if a.ID == "" || a.Seconds <= 0 {
+			msg := a.Message
+			if msg == "" {
+				msg = "Войдите в Voicer и проверьте остаток секунд в настройках."
+			}
+			s.emitError(ErrorPayload{Code: "cloud_access", Message: msg})
+			return s.State()
+		}
+	}
 	s.mu.Lock()
 	if s.listening {
 		state := s.stateLocked()
@@ -324,7 +342,9 @@ func (s *AppService) startTranscription(ctx context.Context, id int) {
 	}
 
 	var recorder stt.Transcriber
-	if os.Getenv("VOICER_STT_PROVIDER") == "aitunnel" {
+	if cloudURL != "" {
+		recorder = stt.NewCloud(key, cloudURL+"/v1/transcribe", s.cloudTransport())
+	} else if os.Getenv("VOICER_STT_PROVIDER") == "aitunnel" {
 		recorder = stt.NewAITunnel(key, envOr("VOICER_STT_LANGUAGE", "ru"))
 	} else {
 		recorder = stt.NewDeepgram(key,
@@ -522,6 +542,7 @@ func (s *AppService) SetExpanded(expanded bool) {
 func (s *AppService) Ask(input AskInput) {
 	question := strings.TrimSpace(input.Question)
 	s.mu.Lock()
+	docs := s.documents
 	if s.cancelAnswer != nil {
 		s.cancelAnswer()
 	}
@@ -575,6 +596,9 @@ func (s *AppService) Ask(input AskInput) {
 		if question != "" {
 			turns = append(turns, question)
 		}
+		if len(turns) == 0 && len(docs) > 0 {
+			turns = append(turns, "Проанализируй приложенные файлы и кратко изложи главное по каждому.")
+		}
 		if len(turns) == 0 {
 			s.emitLLMError(&llm.Error{
 				Code:    llm.CodeNoQuestion,
@@ -591,6 +615,9 @@ func (s *AppService) Ask(input AskInput) {
 			return
 		}
 		provider := cfg.NewProvider()
+		if cloudURL != "" {
+			provider = llm.NewCloud(cfg.APIKey, cloudURL+"/v1", cfg.Model, s.cloudTransport())
+		}
 
 		profile := s.currentContext()
 		system, user := prompt.Build(prompt.Context{
@@ -603,6 +630,12 @@ func (s *AppService) Ask(input AskInput) {
 
 		if question != "" {
 			user += "\nПриоритет имеет явно введённый запрос в последней строке списка."
+		}
+		system, user, err = prompt.WithDocuments(system, user, turns[len(turns)-1], docs)
+		if err != nil {
+			s.emitLLMError(err)
+			s.finishAnswer(id, "")
+			return
 		}
 		if !s.isCurrentAnswer(id) || ctx.Err() != nil {
 			s.finishAnswer(id, "")
@@ -693,7 +726,11 @@ func (s *AppService) emitLLMError(err error) {
 	}
 	switch payload.Code {
 	case llm.CodeKeyMissing, llm.CodeAuthFailed, llm.CodeNotConfigured:
-		payload.Action = "llm_key"
+		if cloudURL == "" {
+			payload.Action = "llm_key"
+		} else {
+			payload.Message = "Проверьте токен Voicer и срок действия доступа."
+		}
 	}
 	log.Printf("voicer: llm failed: %s: %s", payload.Code, payload.Message)
 	s.emitError(payload)

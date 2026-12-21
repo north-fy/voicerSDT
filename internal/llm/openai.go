@@ -29,6 +29,13 @@ func NewOpenAI(key, baseURL, model string) *OpenAI {
 	}
 }
 
+func NewCloud(token, url, model string, transport http.RoundTripper) *OpenAI {
+	o := NewOpenAI(token, url, model)
+	o.client.Transport = transport
+	o.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return o
+}
+
 func (o *OpenAI) Name() string  { return "openai" }
 func (o *OpenAI) Model() string { return o.model }
 

@@ -14,7 +14,19 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as prompt$0 from "../prompt/models.js";
+
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as $models from "./models.js";
+
+export function Account(): $CancellablePromise<$models.CloudAccount> {
+    return $Call.ByID(3814706164);
+}
+
+export function Activate(token: string): $CancellablePromise<$models.CloudAccount> {
+    return $Call.ByID(3691219304, token);
+}
 
 /**
  * Ask streams an answer to the latest interview question. A new call cancels
@@ -91,6 +103,10 @@ export function LastError(): $CancellablePromise<$models.ErrorPayload | null> {
     return $Call.ByID(3295575221);
 }
 
+export function Logout(): $CancellablePromise<$models.CloudAccount> {
+    return $Call.ByID(1048668643);
+}
+
 /**
  * OpenAudioSettings opens System Settings on the Screen Recording pane.
  */
@@ -132,6 +148,13 @@ export function SaveSettings(input: $models.SettingsInput): $CancellablePromise<
  */
 export function ScreenRecordingGranted(): $CancellablePromise<boolean> {
     return $Call.ByID(1975184279);
+}
+
+/**
+ * SetDocuments replaces the session snapshot used by both UI and hotkey requests.
+ */
+export function SetDocuments(docs: prompt$0.Document[] | null): $CancellablePromise<void> {
+    return $Call.ByID(1028654295, docs);
 }
 
 /**

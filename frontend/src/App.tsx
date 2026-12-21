@@ -1,10 +1,13 @@
 import {useEffect, useRef, useState} from 'react'
+import {DocumentPanel} from './DocumentPanel'
+import {extract, type Attachment} from './documents'
 import {ErrorBanner} from './ErrorBanner'
 import {LevelBars} from './LevelBars'
 import {ProviderFields, useProviderSettings} from './ProviderFields'
-import {Events, Window} from '@wailsio/runtime'
+import {Application, Events, Window} from '@wailsio/runtime'
 import {AppService} from '../bindings/github.com/north/voicer/internal/services'
 import type {
+  CloudAccount,
   ErrorPayload,
   FinalPayload,
   KeysStatusPayload,
@@ -56,6 +59,13 @@ const dragStyle = {'--wails-draggable': 'drag'} as React.CSSProperties
 
 
 function App() {
+  const [documents, setDocuments] = useState<Attachment[]>([])
+  const [reading, setReading] = useState(false)
+  const [documentError, setDocumentError] = useState('')
+  const [account, setAccount] = useState<CloudAccount | null>(null)
+  const [token, setToken] = useState('')
+  const [cloudBusy, setCloudBusy] = useState(false)
+  const [cloudError, setCloudError] = useState('')
   const [expanded, setExpanded] = useState(true)
   const [view, setView] = useState<View>('assistant')
   const [sessionState, setSessionState] = useState('idle')
@@ -436,6 +446,38 @@ function App() {
     }
   }
 
+  const changeDocuments = async (keep: Attachment[], add: File[] = []) => {
+    setReading(true)
+    setDocumentError('')
+    const next = [...keep]
+    const errors: string[] = []
+    try {
+      for (const file of add) {
+        if (next.length >= 5) {errors.push('Достигнут лимит в 5 файлов.'); break}
+        if (next.some(d => d.name === file.name)) {
+          errors.push(file.name + ' уже добавлен. Удалите прежнюю версию.')
+          continue
+        }
+        try {
+          next.push(await extract(file))
+        } catch (e) {
+          errors.push(file.name + ' — ' + (e instanceof Error ? e.message : 'Ошибка чтения'))
+        }
+      }
+      await AppService.SetDocuments(next)
+      setDocuments(next)
+      setDocumentError(errors.join(' '))
+    } catch (e) {
+      setDocumentError('Не удалось обновить документы. ' + String(e))
+    } finally {setReading(false)}
+  }
+
+  const analyze = () => {
+    setView('assistant')
+    void AppService.Ask({topic, skills, prompt, language, style,
+      question: 'Проанализируй только приложенные файлы. Кратко изложи главное по каждому и выдели важные факты для дальнейших вопросов.'})
+  }
+
   const ask = () => {
     const question = input.trim()
     setInput('')
@@ -476,6 +518,74 @@ function App() {
         : provider === 'gemini'
           ? keysStatus?.gemini
           : undefined
+
+  async function accountAction(action: 'activate' | 'check' | 'logout') {
+    setCloudBusy(true)
+    setCloudError('')
+    try {
+      const result = await (action === 'activate' ? AppService.Activate(token.trim())
+        : action === 'logout' ? AppService.Logout() : AppService.Account())
+      setAccount(result)
+      setToken('')
+      if (result.enabled && result.id) refreshAllKeys()
+      if (action === 'logout' || (result.enabled && !result.id && account?.id)) {
+        setAnswering(false)
+        setInterim('')
+        setDocuments([])
+        setDocumentError('')
+        void AppService.SetDocuments([])
+        if (action !== 'logout') {
+          void AppService.StopListening()
+          void AppService.Cancel()
+        }
+        setView('assistant')
+        setAnswer('')
+        setInput('')
+        setTurns([])
+      }
+    } catch {
+      setCloudError('Не удалось проверить доступ. Повторите попытку.')
+    } finally {
+      setCloudBusy(false)
+    }
+  }
+
+  useEffect(() => { void AppService.SetDocuments([]); void accountAction('check') }, [])
+  useEffect(() => {
+    if (view === 'settings' && account?.id) void accountAction('check')
+  }, [view])
+
+  if (!account || (account.enabled && !account.id)) {
+    return <div className="app"><div className="panel">
+      <header className="panel-header" style={dragStyle}>
+        <span className="brand">Voicer</span>
+        <div className="header-actions no-drag">
+          <button type="button" className="icon-btn" title="Закрыть Voicer" aria-label="Закрыть Voicer"
+                  onClick={() => void Application.Quit()}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+                 strokeLinecap="round" aria-hidden="true">
+              <path d="M6 6l12 12M18 6L6 18"/>
+            </svg>
+          </button>
+        </div>
+      </header>
+      <form className="settings" onSubmit={e => {e.preventDefault(); void accountAction('activate')}}>
+        <h2>{account ? 'Вход в Voicer' : 'Проверяем доступ…'}</h2>
+        {account && <>
+          <label>Персональный токен
+            <input type="password" placeholder="vc_…" value={token} autoComplete="off"
+              onChange={e => setToken(e.target.value)} />
+          </label>
+          <p className="settings-note">Токен привязывается к этому устройству. При прослушивании аудио передаётся через Cloudflare в AITunnel. При запросе ответа отправляются профиль и контекст беседы.</p>
+          <button type="submit" className="primary-btn" disabled={cloudBusy || !token.trim()}>Войти</button>
+        </>}
+        {(cloudError || account?.message) && <>
+          <p className="settings-error">{cloudError || account?.message}</p>
+          <button type="button" className="ghost-btn" disabled={cloudBusy} onClick={() => void accountAction('check')}>Повторить проверку</button>
+        </>}
+      </form>
+    </div></div>
+  }
 
   if (!expanded) {
     return (
@@ -609,6 +719,9 @@ function App() {
             </main>
 
             <footer className="panel-footer">
+              {(documents.length > 0 || reading) && <button className="document-link" onClick={() => setView('settings')}>
+                {reading ? 'Читаю файлы…' : 'Файлов в контексте · ' + documents.length}
+              </button>}
               <div className="input-row">
                 <input
                   className="question-input"
@@ -616,7 +729,7 @@ function App() {
                   value={input}
                   onChange={(event) => setInput(event.target.value)}
                   onKeyDown={(event) => {
-                    if (event.key === 'Enter' && !event.shiftKey) {
+                    if (event.key === 'Enter' && !event.shiftKey && !reading) {
                       event.preventDefault()
                       ask()
                     }
@@ -627,7 +740,7 @@ function App() {
                     Стоп
                   </button>
                 ) : (
-                  <button className="primary-btn" onClick={ask} title={'Ответить (' + shortcut + 'A)'}>
+                  <button className="primary-btn" disabled={reading} onClick={ask} title={'Ответить (' + shortcut + 'A)'}>
                     Ответ
                   </button>
                 )}
@@ -693,6 +806,9 @@ function App() {
               </label>
             </div>
 
+            <DocumentPanel files={documents} busy={reading || cloudBusy} error={documentError}
+                           change={changeDocuments} analyze={analyze}/>
+
             <h2>Пресеты</h2>
             <div className="preset-row">
               <select
@@ -738,6 +854,14 @@ function App() {
             </p>
             {settingsError && <p className="settings-error">{settingsError}</p>}
 
+            {account.enabled ? <>
+              <h2>Voicer · {account.id}</h2>
+              <p>Осталось {Math.floor(account.seconds / 60)} мин {account.seconds % 60} с аудио и {account.answers} ответов</p>
+              <p className="settings-note">До {new Date(account.expires * 1000).toLocaleString()}. Предварительная расшифровка тоже расходует секунды.</p>
+              <button className="ghost-btn" disabled={cloudBusy || reading} onClick={() => void accountAction('check')}>Обновить</button>
+              <button className="ghost-btn" disabled={cloudBusy || reading} onClick={() => void accountAction('logout')}>Выйти и отвязать устройство</button>
+              {cloudError && <p className="settings-error">{cloudError}</p>}
+            </> : <>
             <h2>LLM</h2>
             <ProviderFields settings={providerSettings}/>
 
@@ -858,6 +982,7 @@ function App() {
 
             {keyMessage && <p className="settings-note">{keyMessage}</p>}
 
+            </>}
             <h2>Доступ к звуку</h2>
             {windows ? (
               <p className="settings-note">WASAPI захватывает звук устройства вывода Windows по умолчанию. После смены устройства перезапусти прослушивание. Микрофон не используется.</p>

@@ -28,6 +28,7 @@ build/android/gen/
 .env
 .env.*
 !.env.example
+*.token
 *.key
 *.pem
 *.p12

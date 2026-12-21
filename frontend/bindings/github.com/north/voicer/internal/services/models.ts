@@ -18,6 +18,15 @@ export interface AskInput {
     "question"?: string;
 }
 
+export interface CloudAccount {
+    "enabled": boolean;
+    "id": string;
+    "expires": number;
+    "seconds": number;
+    "answers": number;
+    "message": string;
+}
+
 /**
  * ContextPayload is the candidate profile exchanged with the UI.
  */

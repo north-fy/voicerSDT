@@ -8,6 +8,7 @@ export {
 
 export type {
     AskInput,
+    CloudAccount,
     ContextPayload,
     ErrorPayload,
     FinalPayload,
