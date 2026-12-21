@@ -10,6 +10,8 @@
 >
 > Полный план: [PLAN.md](PLAN.md).
 
+[Voicer Cloud — выдача токенов, продление и блокировка доступа](backend/ACCESS.md)
+
 ## Что уже работает
 
 - Wails v3 + React/TypeScript, прозрачный frameless-оверлей: «пилюля» ↔ панель.
