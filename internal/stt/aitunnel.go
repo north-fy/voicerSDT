@@ -19,6 +19,7 @@ import (
 // AITunnel accepts complete WAV files. Keep segmentation independent of HTTP
 // latency and send phrases sequentially so replies stay in conversation order.
 type AITunnel struct {
+	transport               http.RoundTripper
 	key, language, endpoint string
 	pcm                     chan inputPacket
 	done                    <-chan struct{}
@@ -27,6 +28,13 @@ type AITunnel struct {
 
 func NewAITunnel(key, language string) *AITunnel {
 	return &AITunnel{key: key, language: language, endpoint: "https://api.aitunnel.ru/v1/audio/transcriptions", pcm: make(chan inputPacket, 40)}
+}
+
+func NewCloud(token, endpoint string, transport http.RoundTripper) *AITunnel {
+	t := NewAITunnel(token, "ru")
+	t.endpoint = endpoint
+	t.transport = transport
+	return t
 }
 
 type inputPacket struct {
@@ -244,13 +252,21 @@ func (t *AITunnel) transcribe(ctx context.Context, pcm []byte) (string, error) {
 	}
 	req.Header.Set("Authorization", "Bearer "+t.key)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
-	client := http.Client{Timeout: 25 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := http.Client{Transport: t.transport, Timeout: 25 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("Nova-3: %w", err)
 	}
 	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusOK {
+		if t.transport != nil {
+			switch res.StatusCode {
+			case 429:
+				return "", fmt.Errorf("достигнут лимит Voicer. Проверьте остаток секунд в настройках")
+			case 401, 403:
+				return "", fmt.Errorf("проверьте токен Voicer и срок действия доступа")
+			}
+		}
 		return "", fmt.Errorf("Nova-3: HTTP %d", res.StatusCode)
 	}
 	var result struct {

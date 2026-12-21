@@ -192,6 +192,9 @@ func (s *AppService) DeletePreset(id string) (SettingsPayload, error) {
 // SetKey stores an API key in the Keychain. An empty value deletes it.
 // name is one of deepgram, openai, anthropic, gemini.
 func (s *AppService) SetKey(name, value string) error {
+	if cloudURL != "" {
+		return errors.New("ключи управляются сервером Voicer")
+	}
 	account, ok := keyAccount(name)
 	if !ok {
 		return fmt.Errorf("unknown key %q", name)
@@ -212,6 +215,9 @@ func (s *AppService) SetKey(name, value string) error {
 
 // DeleteKey removes an API key from the Keychain.
 func (s *AppService) DeleteKey(name string) error {
+	if cloudURL != "" {
+		return errors.New("ключи управляются сервером Voicer")
+	}
 	account, ok := keyAccount(name)
 	if !ok {
 		return fmt.Errorf("unknown key %q", name)
@@ -228,6 +234,9 @@ func (s *AppService) DeleteKey(name string) error {
 
 // KeysStatus reports which keys are available and where they come from.
 func (s *AppService) KeysStatus() KeysStatusPayload {
+	if cloudURL != "" {
+		return KeysStatusPayload{}
+	}
 	key, source := s.deepgramKey()
 	return KeysStatusPayload{
 		Deepgram:  KeyStatus{Present: key != "", Source: source},
@@ -264,6 +273,10 @@ func (s *AppService) getSecret(account string) (string, string) {
 
 // deepgramKey resolves the STT key.
 func (s *AppService) deepgramKey() (string, string) {
+	if cloudURL != "" {
+		token, _ := s.secrets.Get(tokenName)
+		return token, "Voicer"
+	}
 	if os.Getenv("VOICER_STT_PROVIDER") == "aitunnel" {
 		return strings.TrimSpace(os.Getenv("AITUNNEL_STT_API_KEY")), "env"
 	}
@@ -272,6 +285,12 @@ func (s *AppService) deepgramKey() (string, string) {
 
 // Resolve all fields from one snapshot even if settings change during a Keychain lookup.
 func (s *AppService) llmLookup() func(string) string {
+	if cloudURL != "" {
+		token, _ := s.deepgramKey()
+		return func(name string) string {
+			return map[string]string{"VOICER_LLM_PROVIDER": "openai", "VOICER_LLM_BASE_URL": cloudURL + "/v1", "VOICER_LLM_MODEL": "deepseek-v4.1-flash-1214", "OPENAI_API_KEY": token}[name]
+		}
+	}
 	cfg := s.currentLLM()
 	provider := strings.ToLower(envOr("VOICER_LLM_PROVIDER", cfg.Provider))
 	return func(name string) string {

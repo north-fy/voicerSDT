@@ -692,3 +692,21 @@ kbd {
   height: 26px;
   font-size: 11px;
 }
+
+.document-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: rgba(255,255,255,.025);
+  overflow-wrap: anywhere;
+}
+.document-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; }
+.document-row h2 { align-self: center; }
+.document-row details { flex: 1; min-width: 0; font-size: 12px; }
+.document-row summary { padding: 6px 0; cursor: pointer; }
+.document-row pre { max-height: 150px; overflow: auto; white-space: pre-wrap; user-select: text; font: inherit; }
+.document-panel .settings-note { color: #a8b1c2; }
+.document-link { background: transparent; padding: 0; color: #6ee7b7; border: 0; font-size: 11px; cursor: pointer; text-align: left; }
