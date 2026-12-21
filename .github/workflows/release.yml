@@ -1,0 +1,112 @@
+name: Release Voicer 1.0.0
+on:
+  push:
+    branches: ['release/1.0.0']
+permissions:
+  contents: read
+concurrency: voicer-release-1.0.0
+env:
+  CLOUD_URL: https://voicer-api-4118822c.swps-aka001.workers.dev
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --prefix frontend
+      - run: npm test --prefix frontend
+      - run: npm run build --prefix frontend
+      - run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0
+      - name: Build Windows x64
+        if: runner.os == 'Windows'
+        env:
+          GOARCH: amd64
+          CGO_ENABLED: '0'
+        run: |
+          wails3 generate syso -arch amd64 -icon build/windows/icon.ico -manifest build/windows/wails.exe.manifest -info build/windows/info.json -out wails_windows_amd64.syso
+          if ($LASTEXITCODE) { exit 1 }
+          New-Item -ItemType Directory -Force dist-release | Out-Null
+          go build -tags production -trimpath -buildvcs=false -ldflags "-s -w -H windowsgui -X github.com/north/voicer/internal/services.cloudURL=$env:CLOUD_URL" -o dist-release/Voicer-1.0.0-Windows-x64.exe .
+          if ($LASTEXITCODE) { exit 1 }
+          $exe = Get-Item dist-release/*.exe
+          if ($exe.VersionInfo.ProductVersion -notlike '1.0.0*') { throw 'Incorrect product version' }
+          if (![Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe.FullName)).Contains($env:CLOUD_URL)) { throw 'Missing cloud endpoint' }
+      - name: Build macOS universal and verify archive
+        if: runner.os == 'macOS'
+        run: |
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          sed -i '' "s|-w -s|-w -s -X github.com/north/voicer/internal/services.cloudURL=$CLOUD_URL|g" build/darwin/Taskfile.yml
+          wails3 task package:universal
+          mkdir -p dist-release
+          archive=dist-release/Voicer-1.0.0-macOS-Universal.zip
+          ditto -c -k --sequesterRsrc --keepParent bin/voicer.app "$archive"
+          ditto -x -k "$archive" "$RUNNER_TEMP/verify"
+          app="$RUNNER_TEMP/verify/voicer.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = 1.0.0
+          for name in voicer audiocap; do
+            binary="$app/Contents/MacOS/$name"
+            test -x "$binary"
+            lipo "$binary" -verify_arch arm64 x86_64
+          done
+          for arch in arm64 x86_64; do
+            lipo "$app/Contents/MacOS/voicer" -thin "$arch" -output "$RUNNER_TEMP/$arch"
+            LC_ALL=C grep -aFq "$CLOUD_URL" "$RUNNER_TEMP/$arch"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ runner.os }}
+          path: dist-release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+      - name: Verify binaries and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          win=Voicer-1.0.0-Windows-x64.exe
+          mac=Voicer-1.0.0-macOS-Universal.zip
+          file "$win" | grep -E 'PE32\+.*x86-64'
+          unzip -tq "$mac"
+          unzip -Z1 "$mac" | grep -Fx 'voicer.app/Contents/MacOS/voicer'
+          if unzip -Z1 "$mac" | grep -Ei '(^|/)(\.env|.*\.token$|.*\.key$)'; then exit 1; fi
+          if grep -aEq 'sk-aitunnel-[A-Za-z0-9_-]{20,}|vc_[a-f0-9]{64}' "$win" <(unzip -p "$mac" voicer.app/Contents/MacOS/voicer); then exit 1; fi
+          sha256sum "$win" "$mac" | tee SHA256SUMS.txt
+          cat > notes.md <<'NOTES'
+          ## Voicer Cloud 1.0.0
+
+          Системная транскрипция Nova-3, ответы DeepSeek по последним репликам и анализ документов из настроек контекста.
+
+          **Windows x64** — скачайте EXE и запустите его. Потребуется WebView2. Файл без цифровой подписи издателя.
+
+          **macOS 14+** — скачайте ZIP, распакуйте и перенесите voicer.app в «Программы». Поддерживаются Apple Silicon и Intel. Приложение с локальной подписью без нотариального заверения Apple. Для захвата системного звука предоставьте разрешение в настройках конфиденциальности.
+
+          При первом запуске введите личный токен Voicer. Для работы требуется интернет. Аудио, вопросы и фрагменты прикреплённых документов обрабатываются облачным сервисом. Контрольные суммы обеих сборок находятся в SHA256SUMS.txt.
+          NOTES
+          gh release create v1.0.0 "$win" "$mac" SHA256SUMS.txt --target "$GITHUB_SHA" --title "Voicer 1.0.0" --notes-file notes.md
+          gh release view v1.0.0 --json tagName,isDraft,isPrerelease,assets,url --jq '{tagName,isDraft,isPrerelease,url,files:[.assets[]|{name,size,state,digest}]}'
