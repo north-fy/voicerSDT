@@ -114,19 +114,19 @@ func (s *AppService) Activate(token string) CloudAccount {
 		return fail
 	}
 	a := s.cloudRequest("activate", token)
-	if a.ID != "" && s.secrets.Set(tokenName, token) != nil {
+	if a.ID == "" {
+		return a
+	}
+	// A revoked session can return to the sign-in screen without calling Logout.
+	s.clearSession()
+	if s.secrets.Set(tokenName, token) != nil {
 		s.cloudRequest("logout", token)
 		return fail
 	}
 	return a
 }
 
-func (s *AppService) Logout() CloudAccount {
-	s.accountMu.Lock()
-	defer s.accountMu.Unlock()
-	if cloudURL == "" {
-		return CloudAccount{}
-	}
+func (s *AppService) clearSession() {
 	s.Cancel()
 	s.StopListening()
 	s.mu.Lock()
@@ -136,6 +136,15 @@ func (s *AppService) Logout() CloudAccount {
 	s.answerID++
 	s.answering = false
 	s.mu.Unlock()
+}
+
+func (s *AppService) Logout() CloudAccount {
+	s.accountMu.Lock()
+	defer s.accountMu.Unlock()
+	if cloudURL == "" {
+		return CloudAccount{}
+	}
+	s.clearSession()
 	token, _ := s.secrets.Get(tokenName)
 	if token != "" {
 		a := s.cloudRequest("logout", token)

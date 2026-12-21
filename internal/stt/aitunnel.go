@@ -262,9 +262,9 @@ func (t *AITunnel) transcribe(ctx context.Context, pcm []byte) (string, error) {
 		if t.transport != nil {
 			switch res.StatusCode {
 			case 429:
-				return "", fmt.Errorf("Voicer: достигнут лимит. Проверьте остаток секунд в настройках")
+				return "", fmt.Errorf("достигнут лимит Voicer. Проверьте остаток секунд в настройках")
 			case 401, 403:
-				return "", fmt.Errorf("Voicer: проверьте токен и срок действия доступа")
+				return "", fmt.Errorf("проверьте токен Voicer и срок действия доступа")
 			}
 		}
 		return "", fmt.Errorf("Nova-3: HTTP %d", res.StatusCode)

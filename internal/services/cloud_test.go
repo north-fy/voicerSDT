@@ -9,9 +9,25 @@ import (
 	"time"
 
 	"github.com/north/voicer/internal/llm"
+	"github.com/north/voicer/internal/prompt"
 	"github.com/north/voicer/internal/secrets"
 	"github.com/north/voicer/internal/stt"
 )
+
+func TestClearSessionBeforeTokenChange(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &AppService{
+		transcript: []FinalPayload{{Text: "old transcript"}},
+		interim:    "unfinished",
+		documents:  []prompt.Document{{Name: "old.txt", Text: "private"}},
+		answering:  true, cancelAnswer: cancel, answerID: 7,
+	}
+	s.clearSession()
+	if len(s.transcript) != 0 || s.interim != "" || len(s.documents) != 0 || s.answering || ctx.Err() == nil || s.answerID == 7 {
+		t.Fatal("previous session data or answer retained")
+	}
+}
 
 func TestCloudIsolation(t *testing.T) {
 	prev := cloudURL
