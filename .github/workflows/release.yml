@@ -43,7 +43,7 @@ jobs:
           go build -tags production -trimpath -buildvcs=false -ldflags "-s -w -H windowsgui -X github.com/north/voicer/internal/services.cloudURL=$env:CLOUD_URL" -o dist-release/Voicer-1.0.0-Windows-x64.exe .
           if ($LASTEXITCODE) { exit 1 }
           $exe = Get-Item dist-release/*.exe
-          if ($exe.VersionInfo.ProductVersion -notlike '1.0.0*') { throw 'Incorrect product version' }
+          if ($exe.VersionInfo.ProductVersionRaw -ne [version]'1.0.0.0' -or $exe.VersionInfo.FileVersionRaw -ne [version]'1.0.0.0') { throw 'Incorrect product version' }
           if (![Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe.FullName)).Contains($env:CLOUD_URL)) { throw 'Missing cloud endpoint' }
       - name: Build macOS universal and verify archive
         if: runner.os == 'macOS'
