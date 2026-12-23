@@ -139,11 +139,22 @@ jobs:
           test -f bin/voicer.app/Contents/Info.plist
           codesign --verify --deep --strict --verbose=2 bin/voicer.app
 
+      - name: Verify Cloud endpoint and preserve macOS executable permissions
+        run: |
+          worker=$(awk '/^  CLOUD_URL:/ {print $2}' build/darwin/Taskfile.yml)
+          [[ "$worker" == https://* ]]
+          for arch in arm64 x86_64; do
+            slice="$RUNNER_TEMP/voicer-$arch"
+            lipo bin/voicer.app/Contents/MacOS/voicer -thin "$arch" -output "$slice"
+            LC_ALL=C grep -aFq "$worker" "$slice"
+          done
+          ditto -c -k --keepParent bin/voicer.app bin/Voicer-macOS-universal.zip
+
       - name: Upload app bundle
         uses: actions/upload-artifact@v4
         with:
           name: voicer-universal
-          path: bin/voicer.app
+          path: bin/Voicer-macOS-universal.zip
           if-no-files-found: error
           retention-days: 14
 

@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -50,6 +51,57 @@ func TestCloudIsolation(t *testing.T) {
 	if res, err := (cloudTransport{randomHex(32)}).RoundTrip(req); err == nil {
 		_ = res.Body.Close()
 		t.Fatal("unexpected host accepted")
+	}
+}
+
+func TestCloudAccountLifecycle(t *testing.T) {
+	token := "vc_" + strings.Repeat("a", 64)
+	keys := secrets.NewMemory()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		device, err := keys.Get(deviceName)
+		if err != nil || len(device) != 64 || r.Header.Get("X-Device-ID") != device ||
+			r.Header.Get("Authorization") != "Bearer "+token || r.Method != http.MethodPost {
+			t.Error("missing device or token")
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/activate":
+			_, _ = w.Write([]byte(`{"id":"user","seconds":3600,"answers":100,"expires":2000000000}`))
+		case "/v1/me":
+			_, _ = w.Write([]byte(`{"id":"user","seconds":3539,"answers":99,"expires":2000000000}`))
+		case "/v1/logout":
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	oldURL, oldTransport := cloudURL, http.DefaultTransport
+	defer func() { cloudURL, http.DefaultTransport = oldURL, oldTransport }()
+	cloudURL, http.DefaultTransport = server.URL, server.Client().Transport
+
+	s := &AppService{secrets: keys}
+	if a := s.Account(); !a.Enabled || a.ID != "" {
+		t.Fatalf("expected login: %+v", a)
+	}
+	if a := s.Activate("invalid"); a.Message == "" || a.ID != "" {
+		t.Fatal("accepted malformed token")
+	}
+	if a := s.Activate(token); !a.Enabled || a.ID != "user" || a.Seconds != 3600 || a.Answers != 100 {
+		t.Fatalf("activation: %+v", a)
+	}
+	// Reopen with the same credential store and refresh the server balance.
+	reopened := &AppService{secrets: keys}
+	if a := reopened.Account(); a.ID != "user" || a.Seconds != 3539 || a.Answers != 99 || a.Expires != 2000000000 {
+		t.Fatalf("refresh: %+v", a)
+	}
+	if a := reopened.Logout(); a.Message != "" || a.ID != "" {
+		t.Fatalf("logout: %+v", a)
+	}
+	if a := reopened.Account(); !a.Enabled || a.ID != "" || a.Message != "" {
+		t.Fatalf("still signed in: %+v", a)
 	}
 }
 
